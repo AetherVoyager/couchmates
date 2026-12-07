@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 
 import '../media/intro_chapter.dart';
 import '../mpv/mpv.dart' as mpv;
+import '../services/media_session.dart';
 import '../utils/track_label_builder.dart';
 import '../watch_together/mpv_adapter.dart';
 import '../watch_together/friends.dart';
@@ -46,6 +47,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   late final FriendsLink _friends;
   late final mpv.Player _player;
   late final MpvPartyAdapter _adapter;
+  late final MediaSession _media;
   late final AppSettings _settings;
   late final ProgressStore _progress;
   final _subs = <StreamSubscription<Object?>>[];
@@ -129,11 +131,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final session = context.read<HubSession>();
     _scrobbler = Scrobbler.forTitle(session.scrobble, meta: _p.meta, video: _p.video);
     _adapter = MpvPartyAdapter(_player);
+    _media = MediaSession(
+      handlers: MediaSessionHandlers(
+        play: () => _setPlaying(true),
+        pause: () => _setPlaying(false),
+        toggle: _togglePlay,
+        seekTo: _seekTo,
+        seekBy: (forward) => _seekBy(forward ? _settings.get(Settings.seekForward) : -_settings.get(Settings.seekBack)),
+        next: () {
+          final next = _nextEpisode;
+          if (next != null && _canPlayNext) unawaited(_playNext(next));
+        },
+      ),
+    )..start(title: _p.title, subtitle: _p.video == null ? null : _p.meta.name, artworkUrl: _p.meta.poster);
     final s = _player.streams;
     _subs.addAll([
       s.position.listen((v) => setState(() => _position = v)),
       s.duration.listen((v) {
         setState(() => _duration = v);
+        _media.setDuration(v);
         _maybeResume();
         _syncRoom();
       }),
@@ -141,13 +157,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
         setState(() => _playing = v);
         _friends.playerState(_p, paused: !v);
         _attachedTo?.playerChanged();
+        _reportMedia();
         if (_duration > Duration.zero) unawaited(_scrobbler?.playing(v, _fraction));
       }),
       s.buffering.listen((v) {
         setState(() => _buffering = v);
         _attachedTo?.playerChanged();
+        _reportMedia();
       }),
-      s.playheadJump.listen((_) => _attachedTo?.playerChanged()),
+      s.playheadJump.listen((_) {
+        _attachedTo?.playerChanged();
+        _reportMedia();
+      }),
       s.playbackRestart.listen((_) {
         if (!_started) setState(() => _started = true);
         unawaited(_readFormat());
@@ -633,6 +654,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       unawaited(_saveProgress());
       unawaited(_scrobbler?.stopped(_fraction));
     }
+    _media.close();
     _watch.removeListener(_syncRoom);
     _watch.voice.removeListener(_duck);
     _unduck?.cancel();
@@ -684,6 +706,33 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _seekBy(int seconds) => _seekTo(_position + Duration(seconds: seconds));
+
+  /// Play or pause (not toggle), for the media overlay's own buttons.
+  void _setPlaying(bool play) {
+    if (play == _playing) return;
+    final room = _attachedTo;
+    if (room != null) {
+      if (!room.canControl) return _toast('Only the host can control playback.');
+      play ? room.play() : room.pause();
+    } else {
+      unawaited(play ? _player.play() : _player.pause());
+    }
+    _bump();
+  }
+
+  /// A guest in a party waits for the host's next pick.
+  bool get _canPlayNext => _attachedTo == null || _attachedTo!.isHost;
+
+  /// Keeps the OS media overlay (and media keys) in step with the player.
+  void _reportMedia() {
+    _media.setNextEnabled(_nextEpisode != null && _canPlayNext);
+    _media.update(
+      playing: _player.state.playing,
+      buffering: _player.state.buffering,
+      position: _player.state.position,
+      speed: _player.state.rate,
+    );
+  }
 
   Future<void> _setFullscreen(bool on) async {
     if (!(Platform.isWindows)) {
