@@ -140,6 +140,7 @@ class AppConfig {
     required this.addon,
     required this.voiceAvailable,
     this.addons = const [],
+    this.watchRelay,
   });
 
   final UserInfo user;
@@ -152,12 +153,17 @@ class AppConfig {
   final List<ExtraAddon> addons;
   final bool voiceAvailable;
 
+  /// The admin's own watch party relay as its `https://` base, or null to use
+  /// the public Open Watch Party relays.
+  final String? watchRelay;
+
   factory AppConfig.fromJson(Json j) => AppConfig(
     user: UserInfo.fromJson(j['user'] as Json),
     device: DeviceInfo.fromJson(j['device'] as Json),
     addon: j['addon'] == null ? null : AddonInfo.fromJson(j['addon'] as Json),
     addons: [for (final a in (j['addons'] as List? ?? const [])) ExtraAddon.fromJson(a as Json)],
     voiceAvailable: (j['voice'] as Json)['available'] as bool,
+    watchRelay: j['watch_relay'] as String?,
   );
 
   Json toJson() => {
@@ -166,6 +172,7 @@ class AppConfig {
     'addon': addon?.toJson(),
     if (addons.isNotEmpty) 'addons': [for (final a in addons) a.toJson()],
     'voice': {'available': voiceAvailable},
+    if (watchRelay != null) 'watch_relay': watchRelay,
   };
 }
 

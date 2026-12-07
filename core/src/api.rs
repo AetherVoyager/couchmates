@@ -136,6 +136,11 @@ pub struct AppConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addons: Vec<ExtraAddon>,
     pub voice: VoiceInfo,
+    /// The admin's own watch party relay (an Open Watch Party `owp-relay`), as
+    /// its `https://` base, such as `https://relay.example.com`. The app uses it
+    /// for every room. None: the app uses the public Open Watch Party relays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_relay: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

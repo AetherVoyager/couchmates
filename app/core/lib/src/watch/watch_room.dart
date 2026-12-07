@@ -140,6 +140,19 @@ class StremioResolver implements owp.Resolver<Playable> {
   }
 }
 
+/// The relays for watch parties: the admin's own relay when the Hub names
+/// one (`AppConfig.watchRelay`), otherwise, or if its address is unusable,
+/// the public Open Watch Party relays.
+owp.Relays relaysFor(String? watchRelay) {
+  final base = watchRelay?.trim() ?? '';
+  if (base.isEmpty) return owp.Relays.public();
+  try {
+    return owp.Relays.at(base);
+  } on owp.PartyException {
+    return owp.Relays.public();
+  }
+}
+
 /// One watch party: create or join a room, share what's playing, and let
 /// the room drive the player.
 ///

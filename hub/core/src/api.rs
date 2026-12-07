@@ -141,6 +141,7 @@ pub async fn config(req: Request, store: &Store) -> Result<Response> {
             .map(|a| ExtraAddon { base_url: addons::base_url(&a.manifest_url).to_string(), id: a.id, name: a.name })
             .collect(),
         voice: VoiceInfo { available: crate::voice::available(store).await? },
+        watch_relay: crate::watch_relay::load(store).await?,
     };
     web::json(&config, 200)
 }

@@ -173,6 +173,7 @@ async fn route(req: Request, env: &Env) -> Result<Response> {
         (Method::Post, ["settings", "tgs", "show-catalog"]) => admin::show_catalog(req, &store).await,
         (Method::Post, ["settings", "livekit"]) => admin::save_livekit(req, &store).await,
         (Method::Post, ["settings", "voice"]) => admin::save_voice(req, &store).await,
+        (Method::Post, ["settings", "watch-relay"]) => admin::save_watch_relay(req, &store).await,
         (Method::Post, ["settings", "updates"]) => admin::save_updates(req, &store).await,
         (Method::Post, ["settings", "trackers"]) => admin::save_trackers(req, &store).await,
         (Method::Post, ["settings", "tmdb"]) => admin::save_tmdb(req, &store).await,

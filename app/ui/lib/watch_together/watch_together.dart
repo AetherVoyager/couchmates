@@ -93,7 +93,13 @@ class WatchTogether extends ChangeNotifier {
   WatchRoom _newRoom() {
     final catalog = session.catalog;
     if (catalog == null) throw StateError('No catalog yet');
-    final room = WatchRoom(catalog: catalog, name: session.config?.user.name ?? 'Couchmate', probe: probeDuration);
+    final config = session.config;
+    final room = WatchRoom(
+      catalog: catalog,
+      name: config?.user.name ?? 'Couchmate',
+      relays: relaysFor(config?.watchRelay),
+      probe: probeDuration,
+    );
     room.addListener(_onRoom);
     _events = room.events.listen(_onEvent);
     return room;

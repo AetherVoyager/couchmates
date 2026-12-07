@@ -21,6 +21,7 @@ use couchmates_hub_core::tmdb::Tmdb;
 use couchmates_hub_core::updates::{GitHubConfig, normalize_repo};
 use couchmates_hub_core::usage::{daily_usage, day_start, month_start, used_since};
 use couchmates_hub_core::voice;
+use couchmates_hub_core::watch_relay;
 use couchmates_hub_core::web::{self, Flash};
 use couchmates_hub_ui as ui;
 use couchmates_hub_ui::sign_in::LoginForm;
@@ -585,6 +586,7 @@ async fn settings_page_with(
     let turn_server = store.setting(voice::TURN_SERVER).await?;
     let turn_username = store.setting(voice::TURN_USERNAME).await?;
     let github_repo = store.setting("github_repo").await?;
+    let watch_relay = watch_relay::load(store).await?;
     let tgs_hide_catalog = match TgsClient::new(store).await {
         Ok(mut c) => c.hide_catalog().await.ok(),
         Err(_) => None,
@@ -607,6 +609,7 @@ async fn settings_page_with(
         turn_has_secret: store.setting(voice::TURN_SECRET).await?.is_some(),
         turn_username: turn_username.as_deref(),
         turn_has_password: store.setting(voice::TURN_PASSWORD).await?.is_some(),
+        watch_relay: watch_relay.as_deref(),
         github_repo: github_repo.as_deref(),
         github_has_token: store.setting("github_token").await?.is_some(),
         trakt_client_id: trakt_client_id.as_deref(),
@@ -793,6 +796,30 @@ pub async fn save_trackers(mut req: Request, store: &Store) -> Result<Response> 
         format!("Saved. Users can link {} in the app.", on.join(" and "))
     };
     settings_page(&req, store, Some(Flash::Ok(message))).await
+}
+
+/// Settings → Watch party relay: the admin's own `owp-relay`, which signed-in
+/// apps get in their config. Empty goes back to the public relays.
+pub async fn save_watch_relay(mut req: Request, store: &Store) -> Result<Response> {
+    let typed = req.form_data().await?.get_field("url").unwrap_or_default();
+    if typed.trim().is_empty() {
+        store.set_setting(watch_relay::URL, None).await?;
+        let flash = Flash::Ok("Saved. Watch parties use the public relays again once apps restart.".into());
+        return settings_page(&req, store, Some(flash)).await;
+    }
+    let Some(base) = watch_relay::normalize(&typed) else {
+        let flash = Flash::Bad("Enter the relay's https:// address, such as https://relay.example.com.".into());
+        return settings_page(&req, store, Some(flash)).await;
+    };
+    match watch_relay::test(&base).await {
+        Ok(()) => {
+            store.set_setting(watch_relay::URL, Some(&base)).await?;
+            let flash =
+                Flash::Ok(format!("The relay answers. Saved: apps use {base} for watch parties once they restart."));
+            settings_page(&req, store, Some(flash)).await
+        }
+        Err(e) => settings_page(&req, store, Some(Flash::Bad(format!("Not saved: {e}.")))).await,
+    }
 }
 
 /// Settings → Chat: the blocked words.

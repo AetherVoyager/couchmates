@@ -207,6 +207,22 @@ void main() {
     });
   });
 
+  group('watch party relays', () {
+    test("the Hub's own relay carries every room", () {
+      final relays = relaysFor('https://relay.example.com/');
+      expect(relays.list, hasLength(1));
+      expect(relays.list.single.url, 'wss://relay.example.com/v1/ws');
+      expect(relays.relayFor('K7M-Q2X')?.id, 'custom');
+    });
+
+    test('no relay, or an unusable one, falls back on the public relays', () {
+      for (final base in [null, '', '  ', 'wss://relay.example.com']) {
+        expect(relaysFor(base).list.any((r) => r.id == 'custom'), isFalse, reason: '$base');
+        expect(relaysFor(base).list, isNotEmpty, reason: '$base');
+      }
+    });
+  });
+
   group('VoiceChat', () {
     test('a direct grant joins peer to peer with the relay, not LiveKit', () async {
       final direct = <VoiceTokenResponse>[];

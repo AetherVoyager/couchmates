@@ -202,6 +202,20 @@ for i in ids:
 cfg = json.loads(call(anon, "/api/app/config", headers=auth)[2])
 check("removed add-ons leave the config", "addons" not in cfg)
 
+# --- Watch party relay: saved, handed to apps, cleared
+check("config has no watch relay by default", "watch_relay" not in cfg, cfg)
+s, _, page = call(b, "/settings/watch-relay", form={"url": "wss://relay.example.com/?x"})
+check("a watch relay must be an http(s) address", "https:// address" in page, re.findall(r'flash[^>]*>([^<]*)', page))
+s, _, page = call(b, "/settings/watch-relay", form={"url": "http://127.0.0.1:8899/nothing"})
+check("a watch relay that doesn't answer isn't saved", "Not saved" in page, re.findall(r'flash[^>]*>([^<]*)', page))
+s, _, page = call(b, "/settings/watch-relay", form={"url": "http://127.0.0.1:8899/owp/"})
+check("a watch relay that answers is saved", "The relay answers" in page and "Your own relay" in page, re.findall(r'flash[^>]*>([^<]*)', page))
+cfg = json.loads(call(anon, "/api/app/config", headers=auth)[2])
+check("config hands apps the watch relay", cfg.get("watch_relay") == "http://127.0.0.1:8899/owp", cfg)
+call(b, "/settings/watch-relay", form={"url": ""})
+cfg = json.loads(call(anon, "/api/app/config", headers=auth)[2])
+check("an empty watch relay goes back to the public ones", "watch_relay" not in cfg, cfg)
+
 s, _, body = call(anon, "/api/app/voice-token", data={"room": "abc123"}, headers=auth)
 check("voice token", s == 200 and json.loads(body)["room"] == "couchmates-ABC123")
 check("voice token is LiveKit by default", "mode" not in json.loads(body) and json.loads(body)["token"])

@@ -1,4 +1,4 @@
-//! The settings page: Telegram-Stremio, LiveKit, the voice relay, the Hub address and 2FA.
+//! The settings page: Telegram-Stremio, LiveKit, the voice relay, the watch party relay, the Hub address and 2FA.
 //!
 //! Two panes: the sections listed on the left, grouped, each with a status
 //! dot; the chosen section on the right. The chosen one is the URL's
@@ -26,6 +26,8 @@ pub struct Settings<'a> {
     pub turn_has_secret: bool,
     pub turn_username: Option<&'a str>,
     pub turn_has_password: bool,
+    /// The watch party relay's `https://` base; None for the public relays.
+    pub watch_relay: Option<&'a str>,
     pub github_repo: Option<&'a str>,
     pub github_has_token: bool,
     pub trakt_client_id: Option<&'a str>,
@@ -92,6 +94,11 @@ fn sections(s: &Settings) -> Vec<(&'static str, Vec<Section>)> {
         (false, true) => sec("voice-relay", "Voice relay", State::Off, "Saved, LiveKit in use"),
         (false, false) => sec("voice-relay", "Voice relay", State::Off, "Off"),
     };
+    let watch_relay = if has(s.watch_relay) {
+        sec("watch-relay", "Watch party relay", State::Ok, "Your own relay")
+    } else {
+        sec("watch-relay", "Watch party relay", State::Off, "Public relays")
+    };
     let trackers: Vec<&str> = [(has(s.trakt_client_id), "Trakt"), (has(s.simkl_client_id), "Simkl")]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -126,6 +133,7 @@ fn sections(s: &Settings) -> Vec<(&'static str, Vec<Section>)> {
     vec![
         ("Server", vec![tgs, sec("app-address", "App address", State::None, ""), updates]),
         ("Voice", vec![livekit, relay]),
+        ("Watch parties", vec![watch_relay]),
         ("Integrations", vec![trackers, tmdb, subtitles, tracearr]),
         ("Community", vec![chat]),
         ("Security", vec![sec("two-factor", "Two-factor sign-in", State::Ok, "On")]),
@@ -321,6 +329,31 @@ pub fn page(s: &Settings, flash: Option<&Flash>) -> Markup {
         },
     );
 
+    let watch_relay = section(
+        find("watch-relay"),
+        html! {
+            p {
+                "Optional. Watch parties keep everyone's player in step through an Open Watch Party relay. Without one "
+                "here the apps use the public relays at openwatch.party. To run your own, use the relay's "
+                code { "compose.yaml" } " (it gets its own HTTPS certificate) and enter its address below. "
+                "Apps pick it up the next time they start; rooms made on one relay can't be joined from the other."
+            }
+            p {
+                a href="https://github.com/edde746/openwatchparty/blob/main/relay/README.md" target="_blank" rel="noopener" {
+                    "How to run a relay"
+                }
+            }
+        },
+        html! {
+            form method="post" action="/settings/watch-relay#watch-relay" {
+                label for="watch_relay" { "Relay address" }
+                input #watch_relay type="text" name="url" placeholder="https://relay.example.com" value=[s.watch_relay];
+                div.hint { "Leave empty to go back to the public relays." }
+                div.actions { button type="submit" { "Save and test" } }
+            }
+        },
+    );
+
     let trackers = section(
         find("trackers"),
         html! {
@@ -501,7 +534,7 @@ pub fn page(s: &Settings, flash: Option<&Flash>) -> Markup {
                 }
             }
             div.settings-pane {
-                (tgs) (app_address) (updates) (livekit) (relay) (trackers) (tmdb) (subtitles) (tracearr) (chat) (two_factor)
+                (tgs) (app_address) (updates) (livekit) (relay) (watch_relay) (trackers) (tmdb) (subtitles) (tracearr) (chat) (two_factor)
             }
         }
     };
@@ -526,6 +559,7 @@ mod tests {
             turn_has_secret: true,
             turn_username: None,
             turn_has_password: false,
+            watch_relay: Some("https://relay.example.com"),
             github_repo: None,
             github_has_token: false,
             trakt_client_id: Some("abc"),
@@ -550,6 +584,7 @@ mod tests {
             ("/settings/updates", "app-updates"),
             ("/settings/livekit", "livekit"),
             ("/settings/voice", "voice-relay"),
+            ("/settings/watch-relay", "watch-relay"),
             ("/settings/trackers", "trackers"),
             ("/settings/tmdb", "cast-photos"),
             ("/settings/subtitles", "subtitles"),
@@ -567,6 +602,7 @@ mod tests {
     fn statuses_follow_the_settings() {
         let html = page(&sample(), None).into_string();
         assert!(html.contains("Direct voice on"));
+        assert!(html.contains("Your own relay"));
         assert!(html.contains("Trakt on"));
         assert!(html.contains("3 blocked words"));
         assert!(html.contains("value=\"direct\" checked"));

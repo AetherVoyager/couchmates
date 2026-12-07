@@ -42,4 +42,5 @@ pub mod updates;
 pub mod usage;
 pub mod voice;
 pub mod voice_usage;
+pub mod watch_relay;
 pub mod web;

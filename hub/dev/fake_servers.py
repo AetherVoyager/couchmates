@@ -187,6 +187,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(BOT_HOOKS[-1] if BOT_HOOKS else None)
         if self.path == "/bot-hook/all":
             return self.send_json(BOT_HOOKS)
+        if self.path == "/owp/v1/info":
+            # Stand-in Open Watch Party relay, for Settings -> Watch party relay.
+            return self.send_json({"protocol": 1, "relay": "fake-owp-relay"})
         if self.path.startswith("/addons/"):
             kind, _, rest = self.path.removeprefix("/addons/").partition("/")
             return self.public_addon(kind, rest)
