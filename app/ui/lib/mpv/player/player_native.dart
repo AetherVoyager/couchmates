@@ -273,6 +273,13 @@ class PlayerNative extends PlayerBase {
       }
       if (_nativeCoreUnavailable) throw StateError('Player was disposed during initialization');
 
+      // The Windows core leaves hwdec to Dart (mpv's default is `no`). `auto-safe` uses only the
+      // well-tested decoders (d3d11va there) and falls back to software by itself. Set before the
+      // first file loads so it applies from the first frame. Direct invoke, as below.
+      if (!audioOnly && Platform.isWindows) {
+        await invoke('setProperty', {'name': 'hwdec', 'value': _hardwareDecoding ? 'auto-safe' : 'no'});
+      }
+
       // Subscribe to MPV properties before flipping `initialized` so partial
       // failures don't leave us in a half-initialized state that the memoized
       // future would falsely treat as ready.
