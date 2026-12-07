@@ -444,6 +444,46 @@ void main() {
       expect(voice.memberForPeer('p9', 'Bo'), isNull, reason: 'two Bos without peer ids: no guess');
     });
 
+    test('push-to-talk opens the mic only while held, and keeps the device open between', () async {
+      final sessions = <FakeVoiceSession>[];
+      final voice = fakeVoice(sessions, joinMuted: false);
+      await voice.roomChanged('ROOM1');
+      expect(voice.micEnabled, isTrue);
+
+      await voice.setPushToTalk(true);
+      expect(voice.micEnabled, isFalse, reason: 'turning push-to-talk on closes the mic');
+      await voice.talk(true);
+      expect(voice.talking, isTrue);
+      expect(voice.micEnabled, isTrue);
+      expect(sessions.single.keptOpen, isTrue);
+      await voice.talk(false);
+      expect(voice.micEnabled, isFalse);
+      expect(sessions.single.keptOpen, isTrue, reason: 'silenced, not closed, so the next press is instant');
+
+      // A tap shorter than opening the mic still ends closed.
+      unawaited(voice.talk(true));
+      await voice.talk(false);
+      expect(voice.micEnabled, isFalse);
+
+      await voice.setPushToTalk(false);
+      await voice.talk(true);
+      expect(voice.micEnabled, isFalse, reason: 'talk does nothing without push-to-talk');
+    });
+
+    test('push-to-talk joins and rejoins with the mic closed, even when not joining muted', () async {
+      final sessions = <FakeVoiceSession>[];
+      final voice = fakeVoice(sessions, joinMuted: false);
+      await voice.setPushToTalk(true);
+      await voice.roomChanged('ROOM1');
+      expect(voice.micEnabled, isFalse);
+      await voice.talk(true);
+      sessions.single.drop();
+      await settle();
+      expect(sessions, hasLength(2));
+      expect(voice.micEnabled, isFalse);
+      expect(voice.talking, isFalse);
+    });
+
     test('shows the Hub error when there is no token', () async {
       final voice = VoiceChat(
         token: (_) async => throw const HubException("Voice chat isn't set up on this Hub.", status: 503),
@@ -476,6 +516,9 @@ class FakeVoiceSession implements VoiceSession {
   Object? micFails;
   String? partyPeer;
 
+  /// Whether the last mic change kept the device open.
+  bool keptOpen = false;
+
   /// The connection drops; [retry] as LiveKit's reason would say.
   void drop({bool retry = true}) => _dropped.complete(retry);
 
@@ -505,9 +548,10 @@ class FakeVoiceSession implements VoiceSession {
   Future<void> setMicDevice(String deviceId) async => mic = deviceId;
 
   @override
-  Future<void> setMicEnabled(bool enabled) async {
+  Future<void> setMicEnabled(bool enabled, {bool keepOpen = false}) async {
     if (enabled && micFails != null) throw micFails!;
     micEnabled = enabled;
+    keptOpen = keepOpen;
   }
 
   @override

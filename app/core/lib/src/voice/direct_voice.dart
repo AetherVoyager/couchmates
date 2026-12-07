@@ -576,7 +576,8 @@ class DirectVoiceSession implements VoiceSession {
   }
 
   @override
-  Future<void> setMicEnabled(bool enabled) async {
+  // The track stays open once made, so [keepOpen] changes nothing here.
+  Future<void> setMicEnabled(bool enabled, {bool keepOpen = false}) async {
     if (enabled) {
       if (_micTrack == null) {
         final stream = await rtc.navigator.mediaDevices.getUserMedia({

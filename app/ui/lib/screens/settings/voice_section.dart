@@ -2,9 +2,11 @@ import 'package:couchmates_core/couchmates_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../watch_together/push_to_talk.dart';
 import 'setting_tiles.dart';
 
-/// Microphone, voice volume, lowering the movie, and a word on Bluetooth.
+/// Microphone, push-to-talk, voice volume, lowering the movie, and a word
+/// on Bluetooth.
 class VoiceSection extends StatefulWidget {
   const VoiceSection({super.key});
 
@@ -81,6 +83,26 @@ class _VoiceSectionState extends State<VoiceSection> {
           title: 'Join voice chat muted',
           subtitle: 'Your microphone stays closed until you unmute',
         ),
+        const SwitchSetting(
+          setting: Settings.pushToTalk,
+          title: 'Push-to-talk',
+          subtitle:
+              'Talk only while holding a key or the mic button, so the movie from your speakers '
+              "doesn't reach the others",
+        ),
+        if (settings.get(Settings.pushToTalk))
+          ListTile(
+            leading: const Icon(Icons.keyboard_outlined),
+            title: const Text('Push-to-talk key'),
+            subtitle: Text(
+              'Hold ${pushToTalkKeyLabel(settings.get(Settings.pushToTalkKey))} anywhere in Couchmates, '
+              'except while typing. Click to change.',
+            ),
+            onTap: () async {
+              final key = await pickPushToTalkKey(context);
+              if (key != null) await settings.set(Settings.pushToTalkKey, key);
+            },
+          ),
         Card(
           margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
           child: Padding(

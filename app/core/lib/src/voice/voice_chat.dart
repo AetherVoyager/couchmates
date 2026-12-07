@@ -32,6 +32,7 @@ class VoiceChat extends ChangeNotifier {
     VoiceSessionFactory? connect,
     DirectVoiceFactory? connectDirect,
     this.joinMuted = true,
+    bool pushToTalk = false,
     this.micDeviceId,
     Map<String, double>? personVolumes,
     this.voiceVolume = 1,
@@ -43,7 +44,8 @@ class VoiceChat extends ChangeNotifier {
       Duration(seconds: 30),
       Duration(seconds: 60),
     ],
-  }) : _personVolumes = {...?personVolumes},
+  }) : _pushToTalk = pushToTalk,
+       _personVolumes = {...?personVolumes},
        _token = token,
        _available = available,
        _connect = connect ?? connectLiveKitSession,
@@ -54,6 +56,14 @@ class VoiceChat extends ChangeNotifier {
   final VoiceSessionFactory _connect;
   final DirectVoiceFactory? _connectDirect;
   bool joinMuted;
+  bool _pushToTalk;
+
+  /// The push-to-talk key or button is held down.
+  bool _talking = false;
+
+  /// Push-to-talk changes, one after another, so a quick tap that ends
+  /// before the mic has opened still leaves it closed.
+  Future<void> _talkQueue = Future.value();
 
   /// The microphone to use; null for the system default.
   String? micDeviceId;
@@ -93,6 +103,12 @@ class VoiceChat extends ChangeNotifier {
   bool get available => _available();
   bool get connected => _status == VoiceStatus.connected;
   bool get micEnabled => _session?.micEnabled ?? false;
+
+  /// The mic opens only while [talk] is held (see [setPushToTalk]).
+  bool get pushToTalk => _pushToTalk;
+
+  /// The push-to-talk key or button is held right now.
+  bool get talking => _talking;
 
   /// This user's microphone level, 0–1. Read it on a timer to draw a meter.
   double get micLevel => _session?.micLevel ?? 0;
@@ -164,7 +180,7 @@ class VoiceChat extends ChangeNotifier {
   Future<void> join() async {
     _cancelRetry();
     _retries = 0;
-    await _join(micOn: !joinMuted);
+    await _join(micOn: !joinMuted && !_pushToTalk);
   }
 
   /// Connects, then turns the mic on when [micOn]. A mic that can't be
@@ -219,6 +235,52 @@ class VoiceChat extends ChangeNotifier {
     _notify();
   }
 
+  /// Turns push-to-talk on or off. Turning it on closes the mic until
+  /// [talk] opens it; turning it off leaves the mic closed.
+  Future<void> setPushToTalk(bool on) async {
+    if (on == _pushToTalk) return;
+    _pushToTalk = on;
+    _talking = false;
+    final session = _session;
+    if (session != null && session.micEnabled) {
+      try {
+        await session.setMicEnabled(false);
+      } catch (_) {}
+    }
+    _notify();
+  }
+
+  /// Push-to-talk: [down] while the key or button is held, false when it's
+  /// let go. Does nothing unless [pushToTalk] is on. The mic device stays
+  /// open (silent) between presses so the first word isn't cut off.
+  Future<void> talk(bool down) {
+    if (!_pushToTalk || down == _talking) return _talkQueue;
+    _talking = down;
+    _notify();
+    final session = _session;
+    if (session == null) return _talkQueue;
+    return _talkQueue = _talkQueue.then((_) => _applyTalk(session));
+  }
+
+  Future<void> _applyTalk(VoiceSession session) async {
+    if (session != _session) return;
+    final want = _talking && _pushToTalk;
+    if (session.micEnabled == want) return;
+    if (want) {
+      try {
+        await session.setMicEnabled(true, keepOpen: true);
+        _micError = null;
+      } catch (e) {
+        _micError = micErrorText(e);
+      }
+    } else {
+      try {
+        await session.setMicEnabled(false, keepOpen: true);
+      } catch (_) {}
+    }
+    _notify();
+  }
+
   /// Leaves voice but stays in the watch room. [join] rejoins.
   Future<void> leave() async {
     await _leave();
@@ -257,6 +319,7 @@ class VoiceChat extends ChangeNotifier {
     _changes = null;
     _status = VoiceStatus.off;
     _micError = null;
+    _talking = false;
     await session?.close();
   }
 
@@ -264,7 +327,8 @@ class VoiceChat extends ChangeNotifier {
     // Free the dropped connection's resources whatever happens next.
     unawaited(session.close().catchError((_) {}));
     if (generation != _generation) return;
-    final micWasOn = session.micEnabled;
+    final micWasOn = session.micEnabled && !_pushToTalk;
+    _talking = false;
     _session = null;
     unawaited(_changes?.cancel());
     _changes = null;

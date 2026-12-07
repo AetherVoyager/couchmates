@@ -10,6 +10,7 @@ import 'services/updater.dart';
 import 'theme.dart';
 import 'watch_together/friends.dart';
 import 'watch_together/friends_bubble.dart';
+import 'watch_together/push_to_talk.dart';
 import 'watch_together/watch_together.dart';
 import 'widgets/toasts.dart';
 
@@ -66,7 +67,9 @@ class CouchmatesApp extends StatelessWidget {
           return MaterialApp(
             title: 'Couchmates',
             navigatorKey: navigatorKey,
-            builder: (context, child) => ToastHost(child: FriendsBubble(child: child ?? const SizedBox.shrink())),
+            builder: (context, child) => ToastHost(
+              child: PushToTalkKeys(child: FriendsBubble(child: child ?? const SizedBox.shrink())),
+            ),
             debugShowCheckedModeBanner: false,
             theme: themes.light,
             darkTheme: themes.dark,

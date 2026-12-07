@@ -33,6 +33,7 @@ class WatchTogether extends ChangeNotifier {
             );
           },
       joinMuted: settings.get(Settings.joinMuted),
+      pushToTalk: settings.get(Settings.pushToTalk),
       micDeviceId: settings.get(Settings.voiceMic),
       voiceVolume: settings.get(Settings.voiceVolume) / 100,
       personVolumes: _readVolumes(settings.get(Settings.voicePeople)),
@@ -56,6 +57,7 @@ class WatchTogether extends ChangeNotifier {
 
   void _onSettings() {
     voice.joinMuted = settings.get(Settings.joinMuted);
+    unawaited(voice.setPushToTalk(settings.get(Settings.pushToTalk)));
     final mic = settings.get(Settings.voiceMic);
     if (mic != (voice.micDeviceId ?? '')) unawaited(voice.setMicDevice(mic));
     final volume = settings.get(Settings.voiceVolume) / 100;

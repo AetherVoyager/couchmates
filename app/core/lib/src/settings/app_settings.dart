@@ -115,6 +115,13 @@ abstract final class Settings {
   static const duckMovie = Setting<int>('voice.duck', 40, choices: [0, 25, 40, 60, 80]);
   static const joinMuted = Setting<bool>('voice.join_muted', true);
 
+  /// Talk only while holding [pushToTalkKey] (or the mic button).
+  static const pushToTalk = Setting<bool>('voice.push_to_talk', false);
+
+  /// The push-to-talk key, as a Flutter logical key id. Defaults to the
+  /// backquote key (`), left of 1, which nothing else in the app uses.
+  static const pushToTalkKey = Setting<int>('voice.push_to_talk_key', 0x60);
+
   /// Per-person voice volumes as JSON (`{"<user id>": 1.4}`).
   static const voicePeople = Setting<String>('voice.people', '');
 

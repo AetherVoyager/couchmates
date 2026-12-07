@@ -71,7 +71,10 @@ abstract class VoiceSession {
   /// How loud this user's microphone is right now, 0–1 (0 when muted).
   double get micLevel;
 
-  Future<void> setMicEnabled(bool enabled);
+  /// Turns the microphone on or off. With [keepOpen], turning it off only
+  /// silences it and leaves the device open, so turning it on again is
+  /// instant (push-to-talk). Without, turning it off closes the device.
+  Future<void> setMicEnabled(bool enabled, {bool keepOpen = false});
 
   /// Plays each person's voice at their volume in [perPerson], and anyone
   /// else at [others] (1 is as sent, 2 twice as loud). Applies to people
@@ -122,17 +125,15 @@ class LiveKitVoiceSession implements VoiceSession {
 
   double _volumeOf(String identity) => _volumes[identity.split(':').first] ?? _others;
 
+  static const _capture = lk.AudioCaptureOptions(
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    highPassFilter: true,
+  );
+
   final lk.Room _room = lk.Room(
-    roomOptions: const lk.RoomOptions(
-      adaptiveStream: false,
-      dynacast: false,
-      defaultAudioCaptureOptions: lk.AudioCaptureOptions(
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        highPassFilter: true,
-      ),
-    ),
+    roomOptions: const lk.RoomOptions(adaptiveStream: false, dynacast: false, defaultAudioCaptureOptions: _capture),
   );
   late final lk.EventsListener<lk.RoomEvent> _listener = _room.createListener();
   final _changes = StreamController<void>.broadcast();
@@ -219,8 +220,11 @@ class LiveKitVoiceSession implements VoiceSession {
   );
 
   @override
-  Future<void> setMicEnabled(bool enabled) async {
-    await _room.localParticipant?.setMicrophoneEnabled(enabled);
+  Future<void> setMicEnabled(bool enabled, {bool keepOpen = false}) async {
+    await _room.localParticipant?.setMicrophoneEnabled(
+      enabled,
+      audioCaptureOptions: keepOpen ? _capture.copyWith(stopAudioCaptureOnMute: false) : _capture,
+    );
     _changed();
   }
 
