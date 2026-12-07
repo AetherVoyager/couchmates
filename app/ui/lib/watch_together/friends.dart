@@ -12,7 +12,7 @@ import '../widgets/toasts.dart';
 /// has open, joins the room when someone lets this user in, and creates a
 /// room to let others in.
 class FriendsLink extends ChangeNotifier {
-  FriendsLink({required this.session, required this.settings, required this.watch}) {
+  FriendsLink({required this.session, required this.settings, required this.watch, Chat? chat}) {
     presence = Presence(hub: () => session.status == SessionStatus.signedIn ? session.hub : null);
     presence.share = settings.get(Settings.shareActivity);
     session.addListener(_onSession);
@@ -23,6 +23,8 @@ class FriendsLink extends ChangeNotifier {
       presence.asked.listen(_onAsked),
       presence.declined.listen(_onDeclined),
     ]);
+    // The Hub pushes friends' changes and join requests over the chat socket.
+    _activity = chat?.activity.listen((_) => presence.nudge());
     _onSession();
     // Closing the app says so, so friends don't see this user online and
     // watching (and offering to join) until the Hub's timeout runs out.
@@ -41,6 +43,7 @@ class FriendsLink extends ChangeNotifier {
   }
 
   late final AppLifecycleListener _lifecycle;
+  StreamSubscription<void>? _activity;
   static const _closing = MethodChannel('couchmates/lifecycle');
   Future<void>? _leaving;
 
@@ -207,6 +210,7 @@ class FriendsLink extends ChangeNotifier {
   @override
   void dispose() {
     _lifecycle.dispose();
+    unawaited(_activity?.cancel());
     _closing.setMethodCallHandler(null);
     session.removeListener(_onSession);
     settings.removeListener(_onSettings);

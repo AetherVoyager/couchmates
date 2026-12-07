@@ -64,10 +64,10 @@ async fn route(req: Request, env: &Env) -> Result<Response> {
                 let user_id = p["photos/".len()..].to_string();
                 api::photo(req, &store, &user_id).await
             }
-            (Method::Post, "presence") => social::presence(req, &store).await,
-            (Method::Post, "join-requests") => social::create_join_request(req, &store).await,
-            (Method::Post, "join-requests/answer") => social::answer_join_request(req, &store).await,
-            (Method::Post, "join-requests/cancel") => social::cancel_join_request(req, &store).await,
+            (Method::Post, "presence") => social::presence(req, &store, env).await,
+            (Method::Post, "join-requests") => social::create_join_request(req, &store, env).await,
+            (Method::Post, "join-requests/answer") => social::answer_join_request(req, &store, env).await,
+            (Method::Post, "join-requests/cancel") => social::cancel_join_request(req, &store, env).await,
             (Method::Get, "tracks") => api::file_tracks(req, &store).await,
             (Method::Post, "tracks") => api::save_file_tracks(req, &store).await,
             (Method::Get, "chat") => chat::channels(req, &store).await,

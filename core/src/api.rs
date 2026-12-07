@@ -743,6 +743,8 @@ pub struct ChatMute {
 /// - `refresh`: this user's chat standing changed (muted, made an admin):
 ///   fetch the overview again.
 /// - `voice`: a direct voice [signal](ChatEvent::voice).
+/// - `activity`: a friend came online, started or stopped watching, or left,
+///   or one of this user's join requests changed: post presence again.
 ///
 /// A `ping` text frame is answered with `pong`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

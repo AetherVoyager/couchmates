@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -80,18 +81,22 @@ class Chat extends ChangeNotifier {
     required String? Function() me,
     ChatConnector connect = connectChatSocket,
     this.pingEvery = const Duration(seconds: 30),
+    double Function()? random,
   }) : _hub = hub,
        _me = me,
-       _connect = connect;
+       _connect = connect,
+       _random = random ?? Random().nextDouble;
 
   final HubClient? Function() _hub;
   final String? Function() _me;
   final ChatConnector _connect;
   final Duration pingEvery;
+  final double Function() _random;
 
   List<ChatChannel> _channels = const [ChatChannel(id: publicChannel, unread: 0)];
   final Map<String, ChatThread> _threads = {};
   final _incoming = StreamController<ChatMessage>.broadcast();
+  final _activity = StreamController<void>.broadcast();
   bool _loaded = false;
   bool _connected = false;
   String? _viewing;
@@ -120,6 +125,12 @@ class Chat extends ChangeNotifier {
 
   /// Each new message from someone else, as it arrives.
   Stream<ChatMessage> get incoming => _incoming.stream;
+
+  /// The Hub says a friend came online, started or stopped watching, or one
+  /// of this user's join requests changed: [Presence] should post again.
+  /// Also fires when the socket (re)connects, for what changed while it was
+  /// down.
+  Stream<void> get activity => _activity.stream;
 
   ChatChannel? channel(String id) => _channels.where((c) => c.id == id).firstOrNull;
 
@@ -209,6 +220,7 @@ class Chat extends ChangeNotifier {
       _connected = true;
       _failures = 0;
       notifyListeners();
+      _activity.add(null);
       // Whatever was sent while the socket was down.
       await refresh();
       await _catchUp();
@@ -235,13 +247,20 @@ class Chat extends ChangeNotifier {
     _scheduleRetry();
   }
 
-  /// 2, 4, 8 … seconds, at most a minute.
+  /// 2, 4, 8 … seconds, at most a minute, each cut by a random part of up
+  /// to half, so apps that lost the Hub together don't all come back at once.
   void _scheduleRetry() {
     if (!_running) return;
     _failures++;
-    final seconds = (1 << _failures.clamp(1, 6)).clamp(2, 60);
     _retry?.cancel();
-    _retry = Timer(Duration(seconds: seconds), () => unawaited(_open()));
+    _retry = Timer(retryDelay(_failures, _random()), () => unawaited(_open()));
+  }
+
+  /// The wait before retry number [failures] (from 1), with [random] in [0, 1).
+  @visibleForTesting
+  static Duration retryDelay(int failures, double random) {
+    final ms = (1 << failures.clamp(1, 6)).clamp(2, 60) * 1000;
+    return Duration(milliseconds: ms - (ms / 2 * random.clamp(0, 1)).round());
   }
 
   void _onFrame(String frame) {
@@ -255,6 +274,8 @@ class Chat extends ChangeNotifier {
           removed(event.message!);
         case 'refresh':
           unawaited(refresh());
+        case 'activity':
+          _activity.add(null);
       }
     } catch (_) {
       // A frame this version doesn't understand.
@@ -455,6 +476,7 @@ class Chat extends ChangeNotifier {
     _disposed = true;
     unawaited(stop());
     _incoming.close();
+    _activity.close();
     super.dispose();
   }
 }

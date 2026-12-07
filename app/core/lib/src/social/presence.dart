@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -10,11 +11,22 @@ import '../hub/hub_client.dart';
 /// While [start]ed, posts this device's presence every [interval] (and right
 /// away when [setWatching] changes it), and keeps [activity] from the answer.
 /// One call does both jobs, so the bubble costs one request per interval.
+/// The Hub also pushes an `activity` event over the chat socket when
+/// something friends see or a join request changes; [nudge] posts at once
+/// then, so the interval only keeps this device online.
 class Presence extends ChangeNotifier {
-  Presence({required HubClient? Function() hub, this.interval = const Duration(seconds: 20)}) : _hub = hub;
+  Presence({
+    required HubClient? Function() hub,
+    this.interval = const Duration(seconds: 20),
+    this.nudgeSpread = const Duration(milliseconds: 750),
+  }) : _hub = hub;
 
   final HubClient? Function() _hub;
   final Duration interval;
+
+  /// A [nudge] waits up to this long, so every app the Hub nudged together
+  /// doesn't ask in the same instant.
+  final Duration nudgeSpread;
 
   Activity _activity = Activity.empty;
   Activity get activity => _activity;
@@ -83,6 +95,22 @@ class Presence extends ChangeNotifier {
   void stop() {
     _timer?.cancel();
     _timer = null;
+    _nudge?.cancel();
+    _nudge = null;
+  }
+
+  Timer? _nudge;
+  final _random = Random();
+
+  /// The Hub says something changed: posts soon (within [nudgeSpread]), once
+  /// however many nudges arrive meanwhile. Ignored while not [running].
+  void nudge() {
+    if (!running || _nudge != null) return;
+    final wait = Duration(microseconds: (nudgeSpread.inMicroseconds * _random.nextDouble()).round());
+    _nudge = Timer(wait, () {
+      _nudge = null;
+      if (running) unawaited(poke());
+    });
   }
 
   /// What this device plays now; null when nothing does.

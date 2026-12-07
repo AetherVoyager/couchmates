@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 
@@ -85,9 +86,11 @@ class HubVoiceSignaling implements VoiceSignaling {
     if (_closed) return;
     // 1, 2, 4 … seconds, at most 30. Missed signals are made up by the
     // session's heartbeat and retries.
-    final seconds = (1 << _failures.clamp(0, 5)).clamp(1, 30);
+    final ms = (1 << _failures.clamp(0, 5)).clamp(1, 30) * 1000;
     _failures++;
-    _retry = Timer(Duration(seconds: seconds), () async {
+    // Cut by a random part of up to half, so apps don't all retry together.
+    final wait = Duration(milliseconds: ms - (ms / 2 * Random().nextDouble()).round());
+    _retry = Timer(wait, () async {
       try {
         await open();
       } catch (_) {

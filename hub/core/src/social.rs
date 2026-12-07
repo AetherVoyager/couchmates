@@ -6,17 +6,23 @@
 //! minute to keep it online, or when the position jumps (a seek). An app that
 //! closes says so (`leaving`), and its device goes offline at once instead of
 //! [`ONLINE_SECS`] after its reports stop.
+//!
+//! Changes friends would see (someone comes online, starts or stops watching,
+//! leaves) and every join request ask, answer or withdrawal are also pushed
+//! over the chat socket as an `activity` event, so apps post again at once
+//! instead of at their next report.
 
 use std::collections::HashMap;
 
 use couchmates_core::api::{
-    Activity, FriendActivity, FriendWatching, JoinRequest, JoinRequestAnswer, JoinRequestCancel, JoinRequestCreate,
-    NowWatching, Person, PlaybackInfo, PresenceUpdate,
+    Activity, ChatEvent, FriendActivity, FriendWatching, JoinRequest, JoinRequestAnswer, JoinRequestCancel,
+    JoinRequestCreate, NowWatching, Person, PlaybackInfo, PresenceUpdate,
 };
 use couchmates_core::rules::room_for_watch_code;
-use worker::{Request, Response, Result};
+use worker::{Env, Request, Response, Result};
 
 use crate::api::{authenticate, photo_path};
+use crate::chat;
 use crate::store::{JoinRow, PresenceRow, Store, now};
 use crate::web::{self, json_error};
 
@@ -29,6 +35,8 @@ const REWRITE_SECS: i64 = 60;
 const SEEK_MS: i64 = 15_000;
 /// Pending requests last this long, and answered ones stay listed this long.
 pub const REQUEST_SECS: i64 = 120;
+/// The chat socket event that asks apps to post presence again.
+pub const ACTIVITY_EVENT: &str = "activity";
 
 fn capped(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
@@ -212,6 +220,26 @@ pub fn presence_write(
     (!unchanged).then_some((json, since))
 }
 
+/// What friends see of [row]: whether it's online and what it shares, without
+/// the position (that moves on every report).
+fn shown(row: &PresenceRow, now: i64) -> (bool, Option<NowWatching>) {
+    (online(row, now), live(row, now).map(|w| NowWatching { playback: None, ..w }))
+}
+
+/// Whether writing [after] over [before] changes what friends see.
+pub fn visible_change(before: Option<&PresenceRow>, after: &PresenceRow, now: i64) -> bool {
+    before.map(|b| shown(b, now)).unwrap_or((false, None)) != shown(after, now)
+}
+
+/// Tells the apps of [to] (everyone when None) that the friends list or their
+/// join requests changed. Never fails: they catch up at their next report.
+pub async fn nudge(env: &Env, to: Option<Vec<String>>) {
+    let event = ChatEvent { kind: ACTIVITY_EVENT.into(), message: None, voice: None };
+    if let Err(e) = chat::push(env, to, &event).await {
+        worker::console_warn!("activity push failed: {e}");
+    }
+}
+
 async fn respond(store: &Store, me: &str, rows: &[PresenceRow]) -> Result<Response> {
     let now = now();
     let requests = store.join_requests_for(me, now - REQUEST_SECS).await?;
@@ -219,7 +247,7 @@ async fn respond(store: &Store, me: &str, rows: &[PresenceRow]) -> Result<Respon
 }
 
 /// `POST /api/app/presence`.
-pub async fn presence(mut req: Request, store: &Store) -> Result<Response> {
+pub async fn presence(mut req: Request, store: &Store, env: &Env) -> Result<Response> {
     let (device, user) = match authenticate(&req, store).await? {
         Ok(v) => v,
         Err(r) => return Ok(r),
@@ -255,9 +283,13 @@ pub async fn presence(mut req: Request, store: &Store) -> Result<Response> {
             chat_admin: user.chat_admin,
             offline: leaving as i64,
         };
+        let changed = visible_change(stored.map(|i| &rows[i]), &row, now);
         match stored {
             Some(i) => rows[i] = row,
             None => rows.push(row),
+        }
+        if changed {
+            nudge(env, None).await;
         }
     }
     respond(store, &user.id, &rows).await
@@ -265,7 +297,7 @@ pub async fn presence(mut req: Request, store: &Store) -> Result<Response> {
 
 /// `POST /api/app/join-requests`: asks someone who's watching to let this
 /// user join.
-pub async fn create_join_request(mut req: Request, store: &Store) -> Result<Response> {
+pub async fn create_join_request(mut req: Request, store: &Store, env: &Env) -> Result<Response> {
     let (_, user) = match authenticate(&req, store).await? {
         Ok(v) => v,
         Err(r) => return Ok(r),
@@ -281,11 +313,12 @@ pub async fn create_join_request(mut req: Request, store: &Store) -> Result<Resp
         return json_error("They aren't watching anything right now.", 409);
     };
     store.create_join_request(&user.id, &body.to_user_id, &watching.title).await?;
+    nudge(env, Some(vec![body.to_user_id.clone(), user.id.clone()])).await;
     respond(store, &user.id, &rows).await
 }
 
 /// `POST /api/app/join-requests/answer`: accept with a room, or decline.
-pub async fn answer_join_request(mut req: Request, store: &Store) -> Result<Response> {
+pub async fn answer_join_request(mut req: Request, store: &Store, env: &Env) -> Result<Response> {
     let (_, user) = match authenticate(&req, store).await? {
         Ok(v) => v,
         Err(r) => return Ok(r),
@@ -311,11 +344,12 @@ pub async fn answer_join_request(mut req: Request, store: &Store) -> Result<Resp
     } else {
         store.answer_join_request(&request.id, "declined", None).await?;
     }
+    nudge(env, Some(vec![request.from_user.clone(), user.id.clone()])).await;
     respond(store, &user.id, &rows).await
 }
 
 /// `POST /api/app/join-requests/cancel`.
-pub async fn cancel_join_request(mut req: Request, store: &Store) -> Result<Response> {
+pub async fn cancel_join_request(mut req: Request, store: &Store, env: &Env) -> Result<Response> {
     let (_, user) = match authenticate(&req, store).await? {
         Ok(v) => v,
         Err(r) => return Ok(r),
@@ -323,7 +357,11 @@ pub async fn cancel_join_request(mut req: Request, store: &Store) -> Result<Resp
     let Ok(body) = req.json::<JoinRequestCancel>().await else {
         return json_error("Send {\"id\": \"…\"}.", 400);
     };
+    let found = store.join_request(&body.id).await?;
     store.delete_join_request(&body.id, &user.id).await?;
+    if let Some(r) = found.filter(|r| r.from_user == user.id || r.to_user == user.id) {
+        nudge(env, Some(vec![r.from_user, r.to_user])).await;
+    }
     let rows = store.presence_rows().await?;
     respond(store, &user.id, &rows).await
 }
@@ -444,6 +482,32 @@ mod tests {
         // Bob's other device, still open, keeps him online.
         let rows = vec![gone, row("d3", "bob", now - 5, None)];
         assert!(activity("me", &rows, &[], now).friends[0].online);
+    }
+
+    #[test]
+    fn only_changes_friends_see_are_pushed() {
+        let now = 10_000;
+        let w = |pos: i64| NowWatching {
+            playback: Some(PlaybackInfo { position_ms: pos, ..Default::default() }),
+            ..watching("tt1", Some("K7MQ2X"))
+        };
+        let idle = row("d1", "bob", now - 30, None);
+        // A keep-alive rewrite, or the position moving on, isn't news.
+        assert!(!visible_change(Some(&idle), &row("d1", "bob", now, None), now));
+        assert!(!visible_change(
+            Some(&row("d1", "bob", now - 30, Some(w(1_000)))),
+            &row("d1", "bob", now, Some(w(31_000))),
+            now
+        ));
+        // Coming online, starting or stopping, and leaving are.
+        assert!(visible_change(None, &idle, now));
+        assert!(visible_change(Some(&row("d1", "bob", now - 200, None)), &idle, now));
+        assert!(visible_change(Some(&idle), &row("d1", "bob", now, Some(w(0))), now));
+        assert!(visible_change(Some(&row("d1", "bob", now, Some(w(0)))), &idle, now));
+        assert!(visible_change(Some(&idle), &PresenceRow { offline: 1, ..idle.clone() }, now));
+        // Something private starting doesn't show.
+        let private = NowWatching { private: true, ..w(0) };
+        assert!(!visible_change(Some(&idle), &row("d1", "bob", now, Some(private)), now));
     }
 
     #[test]

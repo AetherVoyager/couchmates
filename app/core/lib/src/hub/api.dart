@@ -1277,8 +1277,9 @@ class ChatMute {
 
 /// A frame on the live chat socket: `message` (a new one), `deleted` (drop
 /// that message) or `refresh` (this user's chat standing changed: fetch the
-/// overview again) or `voice` (a direct voice [voice] signal). Other kinds
-/// are ignored.
+/// overview again) or `voice` (a direct voice [voice] signal) or `activity`
+/// (a friend's presence or this user's join requests changed: post presence
+/// again). Other kinds are ignored.
 class ChatEvent {
   const ChatEvent({required this.kind, this.message, this.voice});
 

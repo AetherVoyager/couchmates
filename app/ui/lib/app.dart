@@ -58,7 +58,12 @@ class CouchmatesApp extends StatelessWidget {
         ),
         ChangeNotifierProvider(
           lazy: false,
-          create: (context) => FriendsLink(session: session, settings: settings, watch: context.read<WatchTogether>()),
+          create: (context) => FriendsLink(
+            session: session,
+            settings: settings,
+            watch: context.read<WatchTogether>(),
+            chat: context.read<AppChat>(),
+          ),
         ),
       ],
       child: Consumer<AppSettings>(

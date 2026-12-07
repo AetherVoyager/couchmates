@@ -113,4 +113,33 @@ void main() {
     expect(sent.last.url.path, HubPaths.joinRequestsAnswer);
     expect(jsonDecode(sent.last.body), {'id': 'abcdef0123456789', 'accept': true, 'room': 'K7MQ2X'});
   });
+
+  test('a nudge posts soon, once for a burst, and only while running', () async {
+    final sent = <http.Request>[];
+    final presence = Presence(
+      hub: () => HubClient(
+        baseUrl: Uri.parse('https://hub.example.com'),
+        token: 't',
+        httpClient: MockClient((request) async {
+          sent.add(request);
+          return http.Response.bytes(utf8.encode(sample('activity.json')), 200);
+        }),
+      ),
+      interval: const Duration(hours: 1),
+      nudgeSpread: const Duration(milliseconds: 20),
+    );
+    presence.nudge();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(sent, isEmpty, reason: 'not started');
+    presence.start();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(sent, hasLength(1));
+    presence
+      ..nudge()
+      ..nudge()
+      ..nudge();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(sent, hasLength(2));
+    presence.stop();
+  });
 }

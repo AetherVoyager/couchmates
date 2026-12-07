@@ -185,6 +185,28 @@ void main() {
     expect(thread.messages, isEmpty);
   });
 
+  test('an activity frame, and connecting, tell presence to post again', () async {
+    final chat = make();
+    var nudges = 0;
+    final sub = chat.activity.listen((_) => nudges++);
+    chat.start();
+    await settle();
+    expect(nudges, 1, reason: 'connecting catches up on what changed meanwhile');
+    sockets.single.controller.add('{"kind": "activity"}');
+    await settle();
+    expect(nudges, 2);
+    await sub.cancel();
+    await chat.stop();
+  });
+
+  test('reconnect waits are jittered, between half and all of the backoff', () {
+    expect(Chat.retryDelay(1, 0), const Duration(seconds: 2));
+    expect(Chat.retryDelay(1, 0.999), const Duration(milliseconds: 1001));
+    expect(Chat.retryDelay(3, 0.5), const Duration(seconds: 6));
+    expect(Chat.retryDelay(20, 0), const Duration(seconds: 60));
+    expect(Chat.retryDelay(20, 0.999), const Duration(milliseconds: 30030));
+  });
+
   test('a refresh frame picks up a mute', () async {
     final chat = make();
     chat.start();
