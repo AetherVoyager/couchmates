@@ -18,6 +18,7 @@ import '../watch_together/watch_together_sheet.dart';
 import '../widgets/voice_button.dart';
 import 'media_info_panel.dart';
 import 'settings/setting_tiles.dart' show languageName;
+import 'stream_options.dart';
 import 'subtitle_search_panel.dart';
 import '../widgets/toasts.dart';
 
@@ -238,6 +239,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     try {
       // In a party the room decides when to start, so open paused.
       final partyChoice = _watch.room?.inRoom == true && !(_watch.room?.isHost ?? true);
+      await applyStreamOptions(_player);
       await _player.open(mpv.Media(_p.url, headers: _p.headers.isEmpty ? null : _p.headers), play: !partyChoice);
       await _player.setVolume(_volume);
       final scale = _settings.get(Settings.subtitleSize) / 100;
