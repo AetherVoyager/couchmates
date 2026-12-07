@@ -1025,6 +1025,7 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
     super.didChangeDependencies();
     if (_rotates && !_hover && !_clock.isAnimating) unawaited(_clock.forward());
     if (!_rotates) _clock.stop();
+    _prefetchNext();
   }
 
   @override
@@ -1033,8 +1034,17 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
     super.dispose();
   }
 
+  /// Has the next title's backdrop and logo ready before it rotates in.
+  void _prefetchNext() {
+    if (widget.items.length < 2) return;
+    final next = widget.items[(_index + 1) % widget.items.length];
+    precacheArt(context, next.background);
+    precacheArt(context, next.logo);
+  }
+
   void _show(int i) {
     setState(() => _index = i % widget.items.length);
+    _prefetchNext();
     _clock.value = 0;
     if (_rotates && !_hover) unawaited(_clock.forward());
   }
@@ -1253,12 +1263,11 @@ class _BillboardState extends State<_Billboard> {
                     if (meta.logo != null)
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxHeight: 140, maxWidth: 460),
-                        child: Image.network(
+                        child: LogoImage(
                           meta.logo!,
-                          fit: BoxFit.contain,
+                          fallback: title,
                           alignment: Alignment.bottomLeft,
-                          errorBuilder: (_, _, _) => title,
-                          semanticLabel: meta.name,
+                          label: meta.name,
                         ),
                       )
                     else

@@ -278,13 +278,7 @@ class _HeaderState extends State<_Header> {
         if (meta.logo != null)
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 140, maxWidth: 480),
-            child: Image.network(
-              meta.logo!,
-              fit: BoxFit.contain,
-              alignment: Alignment.centerLeft,
-              errorBuilder: (_, _, _) => title,
-              semanticLabel: meta.name,
-            ),
+            child: LogoImage(meta.logo!, fallback: title, alignment: Alignment.centerLeft, label: meta.name),
           )
         else
           title,

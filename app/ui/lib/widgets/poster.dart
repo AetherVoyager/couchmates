@@ -7,6 +7,10 @@ import 'package:provider/provider.dart';
 import '../screens/details_screen.dart';
 import '../screens/media_tracks.dart';
 
+import 'net_image.dart';
+
+export 'net_image.dart';
+
 /// Poster width for the Appearance setting.
 double posterWidthOf(BuildContext context) => switch (context.watch<AppSettings>().posterSize) {
   PosterSize.small => 120,
@@ -14,31 +18,6 @@ double posterWidthOf(BuildContext context) => switch (context.watch<AppSettings>
   PosterSize.large => 190,
 };
 const posterAspect = 2 / 3;
-
-/// A network image that shows [fallback] while loading or when it fails.
-class NetImage extends StatelessWidget {
-  const NetImage(this.url, {super.key, this.fit = BoxFit.cover, this.fallback, this.alignment = Alignment.center});
-
-  final String? url;
-  final BoxFit fit;
-  final Widget? fallback;
-  final Alignment alignment;
-
-  @override
-  Widget build(BuildContext context) {
-    final placeholder = fallback ?? ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest);
-    final u = url;
-    if (u == null || !(u.startsWith('http://') || u.startsWith('https://'))) return placeholder;
-    return Image.network(
-      u,
-      fit: fit,
-      alignment: alignment,
-      gaplessPlayback: true,
-      errorBuilder: (_, _, _) => placeholder,
-      frameBuilder: (_, child, frame, wasSync) => wasSync || frame != null ? child : placeholder,
-    );
-  }
-}
 
 void openDetails(BuildContext context, StremioMeta meta) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => DetailsScreen(item: meta)));

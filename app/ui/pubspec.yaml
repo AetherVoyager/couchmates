@@ -31,6 +31,10 @@ dependencies:
   freezed_annotation: ^3.1.0
   openwatchparty: ^1.1.0
   livekit_client: ^2.14.0
+  # Posters and backdrops cached on disk, with loading placeholders.
+  cached_network_image: ^4.1.1
+  flutter_cache_manager: ^3.6.0
+  file: ^7.0.1
   # The chat composer's emoji picker.
   emoji_picker_flutter: ^4.5.4
 
