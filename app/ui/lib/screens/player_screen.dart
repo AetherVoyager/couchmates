@@ -266,12 +266,28 @@ class _PlayerScreenState extends State<PlayerScreen> {
       // In a party the room decides when to start, so open paused.
       final partyChoice = _watch.room?.inRoom == true && !(_watch.room?.isHost ?? true);
       await applyStreamOptions(_player);
+      if (_settings.get(Settings.smoothMotion)) await _smoothMotion();
       await _player.open(mpv.Media(_p.url, headers: _p.headers.isEmpty ? null : _p.headers), play: !partyChoice);
       await _player.setVolume(_volume);
       final scale = _settings.get(Settings.subtitleSize) / 100;
       if (scale != 1) await _player.setProperty('sub-scale', scale.toStringAsFixed(2));
     } catch (e) {
       if (mounted) setState(() => _error = "Couldn't open this stream.");
+    }
+  }
+
+  /// Turns on mpv's smooth motion before the file loads: frames are timed to
+  /// the display (`display-resample`, which nudges audio speed by a fraction
+  /// of a percent instead of dropping or repeating frames) and blended where a
+  /// frame falls between two refreshes. `oversample` blends only at frame
+  /// edges, so motion stays sharp, with no "soap opera" look. A player that
+  /// refuses an option keeps its default sync, so playback still starts.
+  Future<void> _smoothMotion() async {
+    const options = {'video-sync': 'display-resample', 'interpolation': 'yes', 'tscale': 'oversample'};
+    for (final MapEntry(:key, :value) in options.entries) {
+      try {
+        await _player.setProperty(key, value);
+      } catch (_) {}
     }
   }
 

@@ -74,6 +74,12 @@ abstract final class Settings {
   // Video playback
   static const hardwareDecoding = Setting<bool>('playback.hardware_decoding', true);
 
+  /// Smooth motion: mpv times frames to the display's refresh rate
+  /// (`video-sync=display-resample`) and blends frames that fall between two
+  /// refreshes (`interpolation`), so 24 fps films pan without judder on a 60 Hz
+  /// screen. Off by default: it costs GPU time and slightly changes audio speed.
+  static const smoothMotion = Setting<bool>('playback.smooth_motion', false);
+
   /// ISO 639 codes, most preferred first, comma-separated, such as `en,ml`.
   static const audioLanguages = Setting<String>('playback.audio_languages', '');
   static const subtitleLanguages = Setting<String>('playback.subtitle_languages', '');

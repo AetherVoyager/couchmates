@@ -21,6 +21,7 @@ void main() {
       expect(store.values.containsKey('controls.seek_back'), isFalse, reason: 'defaults are not stored');
       await settings.set(Settings.audioLanguages, 'ml, EN');
       expect(settings.audioLanguages, ['ml', 'en']);
+      expect(settings.get(Settings.smoothMotion), isFalse, reason: 'smooth motion is opt-in');
     });
   });
 

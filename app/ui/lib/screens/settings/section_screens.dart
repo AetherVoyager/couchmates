@@ -159,6 +159,13 @@ class PlaybackSection extends StatelessWidget {
           title: 'Hardware decoding',
           subtitle: 'Uses the graphics card. Turn off if video stutters or shows green frames.',
         ),
+        SwitchSetting(
+          setting: Settings.smoothMotion,
+          title: 'Smooth motion',
+          subtitle:
+              'Matches video to your screen\'s refresh rate so pans don\'t judder. Uses more of the '
+              'graphics card. Applies to the next video you open.',
+        ),
       ],
     );
   }
