@@ -32,9 +32,10 @@ final class MpvPartyAdapter extends owp.PlayerAdapter {
   @override
   bool get canSetRate => true;
 
-  /// Seeks land on keyframes for most files.
+  /// mpv seeks to absolute positions precisely (`hr-seek=default`, which nothing here changes), so the SDK's own
+  /// thresholds apply: a held player lines up within 500 ms before the party starts.
   @override
-  int get seekAccuracyMs => 2000;
+  int get seekAccuracyMs => 0;
 
   @override
   Future<void> play() => player.play();
