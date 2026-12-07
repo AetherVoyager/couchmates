@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../media/intro_chapter.dart';
 import '../mpv/mpv.dart' as mpv;
 import '../utils/track_label_builder.dart';
 import '../watch_together/mpv_adapter.dart';
@@ -51,6 +52,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _tracksChosen = false;
   bool _resumeChecked = false;
   bool _endHandled = false;
+
+  /// The intro chapter, found once per file, that the Skip intro button jumps past.
+  IntroSpan? _intro;
+  bool _introChecked = false;
 
   /// The chosen volume (0 to 100), kept while muted so unmuting returns to it.
   double _volume = 100;
@@ -140,6 +145,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       s.playbackRestart.listen((_) {
         if (!_started) setState(() => _started = true);
         unawaited(_readFormat());
+        unawaited(_findIntro());
       }),
       s.tracks.listen((v) {
         setState(() => _tracks = v);
@@ -184,6 +190,32 @@ class _PlayerScreenState extends State<PlayerScreen> {
       }
     }
     _format = next;
+  }
+
+  Future<void> _findIntro() async {
+    if (_introChecked || _duration <= Duration.zero) return;
+    _introChecked = true;
+    try {
+      final intro = await findIntro(_player, _duration);
+      if (mounted && intro != null) setState(() => _intro = intro);
+    } catch (_) {
+      // No chapters to read: no button.
+    }
+  }
+
+  /// Whether to offer Skip intro now: inside the intro, short of its last
+  /// seconds, and (in a party) only to whoever may move the room.
+  bool _showSkipIntro(WatchRoom? room) {
+    final intro = _intro;
+    if (intro == null || _dragging != null) return false;
+    if (room != null && room.inRoom && !room.canControl) return false;
+    return _position >= intro.start && _position < intro.end - const Duration(seconds: 2);
+  }
+
+  /// Jumps to the end of the intro; in a party the room seeks everyone.
+  void _skipIntro() {
+    final intro = _intro;
+    if (intro != null) _seekTo(intro.end);
   }
 
   PlaybackInfo? _playbackInfo() {
@@ -736,6 +768,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     duration: const Duration(milliseconds: 200),
                     child: IgnorePointer(ignoring: !_controlsVisible, child: _controls(context, watch)),
                   ),
+                  if (_showSkipIntro(room))
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 200),
+                      right: 24,
+                      bottom: _controlsVisible ? 128 : 32,
+                      child: FilledButton.icon(
+                        onPressed: _skipIntro,
+                        icon: const Icon(Icons.fast_forward_rounded),
+                        label: const Text('Skip intro'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.black.withValues(alpha: 0.7),
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white54),
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                        ),
+                      ),
+                    ),
                   if (_subtitleSearch)
                     Positioned(
                       top: 72,
