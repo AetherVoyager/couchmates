@@ -16,6 +16,7 @@ import '../watch_together/friends.dart';
 import '../watch_together/watch_together.dart';
 import '../watch_together/watch_together_sheet.dart';
 import '../widgets/voice_button.dart';
+import 'delay_panel.dart';
 import 'media_info_panel.dart';
 import 'settings/setting_tiles.dart' show languageName;
 import 'stream_options.dart';
@@ -101,6 +102,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _fullscreen = false;
   double? _dragging;
   bool _showInfo = false;
+
+  /// This person's own subtitle and audio delay, and whether their panel is open.
+  late final _delays = PlayerDelays(_player.setProperty);
+  bool _showDelays = false;
 
   Playable get _p => widget.playable;
 
@@ -285,6 +290,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     setState(() {
       _subtitleSearch = true;
       _showInfo = false;
+      _showDelays = false;
     });
   }
 
@@ -582,9 +588,46 @@ class _PlayerScreenState extends State<PlayerScreen> {
     toasts.show(text, tag: 'player');
   }
 
+  /// Opens the Sync panel, in the corner Media info uses.
+  void _openDelays() {
+    if (_subtitleSearch) _closeSubtitleSearch();
+    setState(() {
+      _showDelays = true;
+      _showInfo = false;
+    });
+  }
+
+  /// Z / X move the subtitles, Ctrl − / Ctrl + the sound (mpv's own keys);
+  /// Esc closes the Sync panel. Returns whether [key] was one of those.
+  bool _delayKey(LogicalKeyboardKey key) {
+    final ctrl = HardwareKeyboard.instance.isControlPressed;
+    final (DelayKind, int)? nudge = switch (key) {
+      LogicalKeyboardKey.keyZ when !ctrl => (DelayKind.subtitles, -PlayerDelays.stepMs),
+      LogicalKeyboardKey.keyX when !ctrl => (DelayKind.subtitles, PlayerDelays.stepMs),
+      LogicalKeyboardKey.minus ||
+      LogicalKeyboardKey.numpadSubtract when ctrl => (DelayKind.audio, -PlayerDelays.stepMs),
+      LogicalKeyboardKey.equal || LogicalKeyboardKey.numpadAdd when ctrl => (DelayKind.audio, PlayerDelays.stepMs),
+      _ => null,
+    };
+    if (nudge == null) {
+      if (key != LogicalKeyboardKey.escape || !_showDelays) return false;
+      setState(() => _showDelays = false);
+      return true;
+    }
+    final (kind, by) = nudge;
+    unawaited(
+      _delays.nudge(kind, by).then((ms) {
+        // The panel shows the value itself.
+        if (!_showDelays) _toast('${kind == DelayKind.subtitles ? 'Subtitle' : 'Audio'} delay ${formatDelay(ms)}');
+      }),
+    );
+    return true;
+  }
+
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _delays.dispose();
     _saveTimer?.cancel();
     if (!_endHandled) {
       unawaited(_saveProgress());
@@ -678,6 +721,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _closeSubtitleSearch();
       return KeyEventResult.handled;
     }
+    if (_delayKey(key)) {
+      _bump();
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
       _togglePlay();
     } else if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.keyJ) {
@@ -764,6 +811,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       top: 72,
                       right: 16,
                       child: MediaInfoPanel(player: _player, onClose: () => setState(() => _showInfo = false)),
+                    ),
+                  if (_showDelays)
+                    Positioned(
+                      top: 72,
+                      right: 16,
+                      child: DelayPanel(delays: _delays, onClose: () => setState(() => _showDelays = false)),
                     ),
                   AnimatedOpacity(
                     opacity: _controlsVisible ? 1 : 0,
@@ -940,6 +993,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             selected: _selection.audio?.id == t.id,
                             onTap: () => _player.selectAudioTrack(t),
                           ),
+                        (label: 'Audio delay…', selected: false, onTap: () async => _openDelays()),
                       ],
                     ),
                     _trackMenu(
@@ -971,12 +1025,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             onTap: () => _addOnline(sub),
                           ),
                         (label: 'Search subtitles…', selected: false, onTap: () async => _openSubtitleSearch()),
+                        (label: 'Subtitle delay…', selected: false, onTap: () async => _openDelays()),
                       ],
                     ),
                     IconButton(
                       tooltip: 'Media info',
                       icon: Icon(_showInfo ? Icons.info : Icons.info_outline, color: Colors.white),
-                      onPressed: () => setState(() => _showInfo = !_showInfo),
+                      onPressed: () => setState(() {
+                        _showInfo = !_showInfo;
+                        if (_showInfo) _showDelays = false;
+                      }),
                     ),
                     IconButton(
                       tooltip: _fullscreen ? 'Exit full screen' : 'Full screen',

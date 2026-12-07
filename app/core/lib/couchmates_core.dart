@@ -14,6 +14,7 @@
 ///   [ProgressStore] for where you stopped, and [TitleSearch] to find any
 ///   title and see whether it's in the library (titles that aren't can be
 ///   requested from the admin through [HubSession.askFor]).
+/// - Player: [PlayerDelays], each person's own subtitle and audio delay.
 /// - Settings: [AppSettings], and track choice by preferred language.
 /// - Watch: [WatchRoom] over Open Watch Party, finding each person's copy
 ///   in their own catalog.
@@ -33,6 +34,7 @@ export 'src/library/request_board.dart';
 export 'src/library/request_updates.dart';
 export 'src/library/title_search.dart';
 export 'src/library/watchlist.dart';
+export 'src/player/delays.dart';
 export 'src/rules.dart';
 export 'src/session/hub_session.dart';
 export 'src/settings/app_settings.dart';
