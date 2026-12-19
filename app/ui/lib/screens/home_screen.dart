@@ -12,6 +12,7 @@ import '../services/updater.dart';
 import '../theme.dart';
 import '../watch_together/watch_together.dart';
 import '../watch_together/watch_together_sheet.dart';
+import '../widgets/art_color.dart';
 import '../widgets/poster.dart';
 import 'catalog_screen.dart';
 import 'details_requests.dart';
@@ -69,9 +70,18 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Pages visited before this one, for Back.
   final _history = <_Page>[];
 
-  /// Keeps the side pane open beside the page instead of folded over it.
-  bool _pinned = false;
+  /// The page colour from the home hero's artwork.
+  final _tint = ValueNotifier<Color?>(null);
+
+  /// Home has scrolled past its top, so the menu bar turns solid.
+  bool _scrolled = false;
   bool _refreshing = false;
+
+  @override
+  void dispose() {
+    _tint.dispose();
+    super.dispose();
+  }
 
   /// Picks the featured title; new on every load.
   int _seed = Random().nextInt(1 << 30);
@@ -159,12 +169,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 _go(p);
               },
             );
-            Widget content(double inset) => _Content(
+            Widget content(double inset, {double top = 0}) => _Content(
               page: _page,
               catalog: catalog,
               rows: snap,
               seed: _seed,
               inset: inset,
+              top: top,
               onRetry: _refresh,
               onRefresh: _refresh,
               onSeeAll: (row) => _go(_CatalogPage(row)),
@@ -192,48 +203,345 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             );
             if (narrow) {
-              return withBack(
-                Scaffold(
-                  appBar: AppBar(title: const _Logo(size: 30), centerTitle: true),
-                  drawer: Builder(
-                    builder: (context) => Drawer(
-                      width: _paneWidth,
-                      backgroundColor: Theme.of(context).colorScheme.surfaceContainerLowest,
-                      child: pane(pinned: true, onPicked: () => Navigator.of(context).pop()),
+              return PageTint(
+                notifier: _tint,
+                child: withBack(
+                  Scaffold(
+                    appBar: AppBar(title: const _Logo(size: 30), centerTitle: true),
+                    drawer: Builder(
+                      builder: (context) => Drawer(
+                        width: _paneWidth,
+                        backgroundColor: Theme.of(context).colorScheme.surfaceContainerLowest,
+                        child: pane(pinned: true, onPicked: () => Navigator.of(context).pop()),
+                      ),
                     ),
-                  ),
-                  body: content(0),
-                ),
-              );
-            }
-            void togglePin() => setState(() => _pinned = !_pinned);
-            if (_pinned) {
-              return withBack(
-                Scaffold(
-                  body: Row(
-                    children: [
-                      pane(pinned: true, onPin: togglePin),
-                      Expanded(child: content(0)),
-                    ],
+                    body: content(0),
                   ),
                 ),
               );
             }
-            // The rail floats over the page, so the home hero runs under it;
-            // the page keeps clear of its folded width.
-            return withBack(
-              Scaffold(
-                body: Stack(
-                  children: [
-                    Positioned.fill(child: content(_railWidth)),
-                    Positioned(left: 0, top: 0, bottom: 0, child: pane(pinned: false, onPin: togglePin)),
-                  ],
+            // The menu bar sits across the top; on home the hero runs under it,
+            // and the page takes its colour from the hero's artwork.
+            final home = _page is _HomePage;
+            return PageTint(
+              notifier: _tint,
+              child: withBack(
+                ValueListenableBuilder<Color?>(
+                  valueListenable: _tint,
+                  builder: (context, tint, _) {
+                    final surface = Theme.of(context).colorScheme.surface;
+                    return Scaffold(
+                      body: AnimatedContainer(
+                        duration: _tintFade,
+                        curve: Curves.easeOut,
+                        color: home ? (tint ?? surface) : surface,
+                        child: Stack(
+                          children: [
+                            Positioned.fill(
+                              child: NotificationListener<ScrollUpdateNotification>(
+                                onNotification: (n) {
+                                  if (n.depth == 0 && n.metrics.axis == Axis.vertical) {
+                                    final scrolled = n.metrics.pixels > 24;
+                                    if (scrolled != _scrolled) setState(() => _scrolled = scrolled);
+                                  }
+                                  return false;
+                                },
+                                child: content(0, top: _barHeight),
+                              ),
+                            ),
+                            Positioned(
+                              left: 0,
+                              top: 0,
+                              right: 0,
+                              child: _TopBar(
+                                rows: rows,
+                                page: _page,
+                                solid: !home || _scrolled,
+                                color: home ? (tint ?? surface) : surface,
+                                enabled: catalog != null,
+                                refreshing: _refreshing,
+                                onRefresh: _refreshing ? null : _refreshNow,
+                                onGo: _go,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             );
           },
         );
       },
+    );
+  }
+}
+
+// --- menu bar -----------------------------------------------------------------
+
+const _barHeight = 72.0;
+
+/// How long the page takes to change colour with the hero's artwork.
+const _tintFade = Duration(milliseconds: 900);
+
+/// The menu across the top of wide windows: the logo, the places to go, and
+/// search, refresh and the profile on the right. Clear over the home hero,
+/// solid in the page's colour once the page scrolls or on other pages.
+class _TopBar extends StatelessWidget {
+  const _TopBar({
+    required this.rows,
+    required this.page,
+    required this.solid,
+    required this.color,
+    required this.enabled,
+    required this.refreshing,
+    required this.onRefresh,
+    required this.onGo,
+  });
+
+  final List<HomeRow> rows;
+  final _Page page;
+  final bool solid;
+  final Color color;
+  final bool enabled;
+  final bool refreshing;
+  final VoidCallback? onRefresh;
+  final ValueChanged<_Page> onGo;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final gutter = pageGutter(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final inRoom = context.select<WatchTogether, bool>((w) => w.room?.inRoom ?? false);
+    final unseenRequests = context.select<RequestUpdates, bool>((u) => u.hasUnseen);
+    final current = page is _CatalogPage ? _catalogKey((page as _CatalogPage).row.catalog) : null;
+    final byType = <String, List<HomeRow>>{};
+    for (final r in rows) {
+      byType.putIfAbsent(r.catalog.type, () => []).add(r);
+    }
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 250),
+      height: _barHeight,
+      decoration: BoxDecoration(
+        color: solid ? color.withValues(alpha: 0.97) : color.withValues(alpha: 0),
+        border: Border(
+          bottom: BorderSide(color: Colors.white.withValues(alpha: solid ? 0.06 : 0)),
+        ),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: solid ? 0.35 : 0), blurRadius: 24)],
+      ),
+      padding: EdgeInsets.symmetric(horizontal: gutter),
+      child: Row(
+        children: [
+          InkWell(
+            onTap: () => onGo(const _HomePage()),
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  const _Logo(size: 34),
+                  if (width >= 1100) ...[
+                    const SizedBox(width: 10),
+                    Text('Couchmates', style: theme.textTheme.titleLarge?.copyWith(fontSize: 20, color: Colors.white)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          SizedBox(width: width >= 1100 ? 36 : 16),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _BarTab(label: 'Home', selected: page is _HomePage, onTap: () => onGo(const _HomePage())),
+                  if (byType.isNotEmpty)
+                    MenuAnchor(
+                      alignmentOffset: const Offset(0, 6),
+                      menuChildren: [
+                        for (final MapEntry(key: type, value: list) in byType.entries) ...[
+                          if (byType.length > 1)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                              child: Text(
+                                typeLabel(type),
+                                style: theme.textTheme.labelMedium?.copyWith(color: Cinema.faint),
+                              ),
+                            ),
+                          for (final row in list)
+                            MenuItemButton(
+                              onPressed: () => onGo(_CatalogPage(row)),
+                              child: Text(
+                                byType.length > 1 ? row.catalog.name : row.title,
+                                style: TextStyle(
+                                  fontWeight: current == _catalogKey(row.catalog) ? FontWeight.w700 : FontWeight.w400,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ],
+                      builder: (context, menu, _) => _BarTab(
+                        label: 'Libraries',
+                        trailing: Icons.expand_more_rounded,
+                        selected: current != null,
+                        onTap: () => menu.isOpen ? menu.close() : menu.open(),
+                      ),
+                    ),
+                  _BarTab(label: 'My list', selected: page is _MyListPage, onTap: () => onGo(const _MyListPage())),
+                  _BarTab(
+                    label: 'Requests',
+                    badge: unseenRequests,
+                    selected: page is _RequestsPage,
+                    onTap: enabled ? () => onGo(const _RequestsPage()) : null,
+                  ),
+                  _BarTab(
+                    label: 'Watch together',
+                    badge: inRoom,
+                    selected: false,
+                    onTap: enabled ? () => showWatchTogetherSheet(context) : null,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          _SearchPill(
+            compact: width < 1200,
+            selected: page is _SearchPage,
+            onTap: enabled ? () => onGo(const _SearchPage()) : null,
+          ),
+          const SizedBox(width: 6),
+          _RefreshButton(refreshing: refreshing, onPressed: onRefresh),
+          const SizedBox(width: 4),
+          const ProfileButton(),
+        ],
+      ),
+    );
+  }
+}
+
+/// A place in the menu bar: its name, brighter and underlined when open.
+class _BarTab extends StatefulWidget {
+  const _BarTab({required this.label, required this.selected, required this.onTap, this.badge = false, this.trailing});
+
+  final String label;
+  final bool selected;
+  final bool badge;
+  final IconData? trailing;
+  final VoidCallback? onTap;
+
+  @override
+  State<_BarTab> createState() => _BarTabState();
+}
+
+class _BarTabState extends State<_BarTab> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final w = widget;
+    final color = w.onTap == null
+        ? Cinema.faint.withValues(alpha: 0.6)
+        : w.selected || _hover
+        ? Colors.white
+        : Colors.white.withValues(alpha: 0.72);
+    Widget label = Text(
+      w.label,
+      style: theme.textTheme.titleSmall?.copyWith(
+        color: color,
+        fontSize: 15,
+        fontWeight: w.selected ? FontWeight.w700 : FontWeight.w500,
+      ),
+    );
+    if (w.badge) label = Badge(smallSize: 7, backgroundColor: theme.colorScheme.primary, child: label);
+    return Semantics(
+      button: true,
+      selected: w.selected,
+      child: InkWell(
+        onTap: w.onTap,
+        onHover: (h) => setState(() => _hover = h),
+        hoverColor: Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: SizedBox(
+            height: _barHeight,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    label,
+                    if (w.trailing != null) Icon(w.trailing, size: 18, color: color),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  width: w.selected ? 22 : 0,
+                  height: 3,
+                  decoration: BoxDecoration(color: theme.colorScheme.primary, borderRadius: BorderRadius.circular(2)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The search field in the menu bar: a quiet pill that opens Search.
+class _SearchPill extends StatelessWidget {
+  const _SearchPill({required this.compact, required this.selected, required this.onTap});
+
+  /// Just the magnifier, for narrower windows.
+  final bool compact;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: Colors.white.withValues(alpha: selected ? 0.18 : 0.1),
+      shape: StadiumBorder(
+        side: BorderSide(color: Colors.white.withValues(alpha: selected ? 0.35 : 0.12)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          width: compact ? 40 : 240,
+          height: 40,
+          child: compact
+              ? Tooltip(
+                  message: 'Search',
+                  child: Icon(Icons.search_rounded, size: 20, color: Colors.white.withValues(alpha: 0.8)),
+                )
+              : Row(
+                  children: [
+                    const SizedBox(width: 14),
+                    Icon(Icons.search_rounded, size: 20, color: Colors.white.withValues(alpha: 0.75)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Search movies and shows',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(color: Colors.white.withValues(alpha: 0.65)),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
     );
   }
 }
@@ -765,14 +1073,18 @@ class _Content extends StatelessWidget {
     required this.rows,
     required this.seed,
     required this.inset,
+    required this.top,
     required this.onRetry,
     required this.onRefresh,
     required this.onSeeAll,
     required this.onBack,
   });
 
-  /// The width the floating rail covers on the left.
+  /// The width a side menu covers on the left.
   final double inset;
+
+  /// The height the menu bar covers at the top.
+  final double top;
   final _Page page;
   final StremioClient? catalog;
   final AsyncSnapshot<List<HomeRow>> rows;
@@ -801,6 +1113,7 @@ class _Content extends StatelessWidget {
           rows: rows,
           seed: seed,
           inset: inset,
+          top: top,
           onRetry: onRetry,
           onRefresh: onRefresh,
           onSeeAll: onSeeAll,
@@ -847,23 +1160,27 @@ class _Content extends StatelessWidget {
           actions: [TextButton(onPressed: onRetry, child: const Text('Retry'))],
         ),
     ];
-    return Column(
-      children: [
-        for (final b in banners)
-          Padding(
-            padding: EdgeInsets.only(left: inset),
-            child: b,
+    // Home runs its hero under the menu bar; every other page keeps clear.
+    final underBar = page is _HomePage && catalog != null && banners.isEmpty;
+    return Padding(
+      padding: EdgeInsets.only(top: underBar ? 0 : top),
+      child: Column(
+        children: [
+          for (final b in banners)
+            Padding(
+              padding: EdgeInsets.only(left: inset),
+              child: b,
+            ),
+          Expanded(
+            child: page is _HomePage && catalog != null
+                ? body
+                : Padding(
+                    padding: EdgeInsets.only(left: inset),
+                    child: body,
+                  ),
           ),
-        // Home runs its hero under the rail; every other page keeps clear.
-        Expanded(
-          child: page is _HomePage && catalog != null
-              ? body
-              : Padding(
-                  padding: EdgeInsets.only(left: inset),
-                  child: body,
-                ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -902,6 +1219,7 @@ class _HomeFeed extends StatelessWidget {
     required this.rows,
     required this.seed,
     required this.inset,
+    required this.top,
     required this.onRetry,
     required this.onRefresh,
     required this.onSeeAll,
@@ -910,8 +1228,11 @@ class _HomeFeed extends StatelessWidget {
   final AsyncSnapshot<List<HomeRow>> rows;
   final int seed;
 
-  /// The width the floating rail covers on the left.
+  /// The width a side menu covers on the left.
   final double inset;
+
+  /// The height the menu bar covers at the top, which the hero runs under.
+  final double top;
   final Future<void> Function() onRetry;
   final Future<void> Function() onRefresh;
   final ValueChanged<HomeRow> onSeeAll;
@@ -919,7 +1240,7 @@ class _HomeFeed extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget clear(Widget child) => Padding(
-      padding: EdgeInsets.only(left: inset),
+      padding: EdgeInsets.only(left: inset, top: top),
       child: child,
     );
     if (rows.connectionState != ConnectionState.done) return clear(const Center(child: CircularProgressIndicator()));
@@ -955,7 +1276,7 @@ class _HomeFeed extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.only(bottom: 48),
         children: [
-          if (featured.isNotEmpty) _Hero(items: featured, inset: inset) else const SizedBox(height: 28),
+          if (featured.isNotEmpty) _Hero(items: featured, inset: inset) else SizedBox(height: 28 + top),
           if (continuing.isNotEmpty)
             _Shelf(
               title: 'Continue watching',
@@ -1026,6 +1347,20 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
     if (_rotates && !_hover && !_clock.isAnimating) unawaited(_clock.forward());
     if (!_rotates) _clock.stop();
     _prefetchNext();
+    _tintFromArt();
+  }
+
+  /// Gives the page the colour of the current title's artwork.
+  void _tintFromArt() {
+    final notifier = PageTint.notifierOf(context);
+    if (notifier == null) return;
+    final item = widget.items[_index];
+    unawaited(
+      artColor(item.background).then((c) {
+        if (!mounted || c == null || widget.items[_index].id != item.id) return;
+        notifier.value = pageTintFrom(c);
+      }),
+    );
   }
 
   @override
@@ -1045,6 +1380,7 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
   void _show(int i) {
     setState(() => _index = i % widget.items.length);
     _prefetchNext();
+    _tintFromArt();
     _clock.value = 0;
     if (_rotates && !_hover) unawaited(_clock.forward());
   }
@@ -1174,7 +1510,7 @@ class _BillboardState extends State<_Billboard> {
     final size = MediaQuery.sizeOf(context);
     final gutter = pageGutter(context);
     final theme = Theme.of(context);
-    final bg = theme.colorScheme.surface;
+    final bg = PageTint.of(context) ?? theme.colorScheme.surface;
     final accent = theme.colorScheme.primary;
     return FutureBuilder<TitleLookup?>(
       future: _lookup,
@@ -1221,27 +1557,49 @@ class _BillboardState extends State<_Billboard> {
           fit: StackFit.expand,
           children: [
             NetImage(meta.background, alignment: Alignment.topCenter),
-            // A night wash from the left for the text, and a fade into the
-            // page at the bottom.
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  stops: const [0, 0.38, 0.75],
-                  colors: [bg.withValues(alpha: 0.94), bg.withValues(alpha: 0.55), Colors.transparent],
-                ),
-              ),
-            ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  stops: const [0, 0.18, 0.6, 1],
-                  colors: [bg.withValues(alpha: 0.35), Colors.transparent, Colors.transparent, bg],
-                ),
-              ),
+            // The artwork melts into the page: a wash of the page colour from
+            // the left for the text, a fade at the bottom, and a dark band at
+            // the top for the menu bar. The colour follows the page's tint.
+            TweenAnimationBuilder<Color?>(
+              tween: ColorTween(end: bg),
+              duration: _tintFade,
+              builder: (context, c, _) {
+                final page = c ?? bg;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.centerLeft,
+                          end: Alignment.centerRight,
+                          stops: const [0, 0.32, 0.7],
+                          colors: [
+                            page.withValues(alpha: 0.96),
+                            page.withValues(alpha: 0.6),
+                            page.withValues(alpha: 0),
+                          ],
+                        ),
+                      ),
+                    ),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: const [0, 0.22, 0.55, 1],
+                          colors: [
+                            Colors.black.withValues(alpha: 0.55),
+                            page.withValues(alpha: 0),
+                            page.withValues(alpha: 0),
+                            page,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
             Positioned(
               left: textLeft,
@@ -1458,7 +1816,7 @@ class _ShelfState extends State<_Shelf> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(left, 22, gutter, 2),
+            padding: EdgeInsets.fromLTRB(left, 30, gutter, 4),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -1466,7 +1824,7 @@ class _ShelfState extends State<_Shelf> {
                   child: Text(
                     widget.title,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleLarge?.copyWith(fontSize: 22),
+                    style: theme.textTheme.titleMedium?.copyWith(fontSize: 20, fontWeight: FontWeight.w700),
                   ),
                 ),
                 if (widget.onSeeAll != null) ...[
