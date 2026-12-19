@@ -152,6 +152,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
         _media.setDuration(v);
         _maybeResume();
         _syncRoom();
+        // mpv starts playing before a stream's length is known, so the
+        // `start` the playing listener skipped goes out here.
+        if (v > Duration.zero) unawaited(_scrobbler?.playing(_playing, _fraction));
       }),
       s.playing.listen((v) {
         setState(() => _playing = v);

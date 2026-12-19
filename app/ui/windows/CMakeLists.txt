@@ -141,8 +141,7 @@ function(APPLY_STANDARD_SETTINGS TARGET)
   # compiler PDB is involved. /DEBUG turns the linker's REF and ICF off by
   # default; they are restored so the shipped binaries stay the size they
   # were. PDBs never reach the bundle: plugin PDBs stay next to their DLL in
-  # the build tree, the runner's goes to link-artifacts (below), and
-  # scripts/release/upload_symbols.dart uploads them from there.
+  # the build tree and the runner's goes to link-artifacts (below).
   target_compile_options(${TARGET} PRIVATE "$<$<CONFIG:Profile,Release>:/Z7>")
   target_link_options(${TARGET} PRIVATE
     "$<$<CONFIG:Profile,Release>:/DEBUG:FULL>"

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../hub/api.dart';
 import '../stremio/models.dart';
 
@@ -5,8 +7,12 @@ import '../stremio/models.dart';
 /// playback starts or resumes, `pause` when it pauses, `stop` at the end or
 /// when the player closes. Repeats are dropped, so it can be fed every
 /// change the player reports.
+///
+/// Writes are kept at least [gap] apart: Simkl takes one scrobble per user
+/// every 20 seconds and refuses the rest (`400 RATE_LIMIT`), so a quick
+/// play, pause, play only sends where it ended up, once the gap has passed.
 class Scrobbler {
-  Scrobbler._(this._send, this.kind, this.imdb, this.season, this.episode);
+  Scrobbler._(this._send, this.kind, this.imdb, this.season, this.episode, this.gap);
 
   /// Null when [meta] can't be scrobbled (no IMDb id, or an episode without
   /// a season and number).
@@ -14,11 +20,12 @@ class Scrobbler {
     Future<void> Function(ScrobbleRequest) send, {
     required StremioMeta meta,
     StremioVideo? video,
+    Duration gap = const Duration(seconds: 20),
   }) {
     final imdb = meta.id;
     if (!RegExp(r'^tt\d+$').hasMatch(imdb)) return null;
     if (video != null && (video.season == null || video.episode == null)) return null;
-    return Scrobbler._(send, video == null ? 'movie' : 'episode', imdb, video?.season, video?.episode);
+    return Scrobbler._(send, video == null ? 'movie' : 'episode', imdb, video?.season, video?.episode, gap);
   }
 
   final Future<void> Function(ScrobbleRequest) _send;
@@ -27,19 +34,50 @@ class Scrobbler {
   final int? season;
   final int? episode;
 
-  String? _last;
+  /// The least time between two writes.
+  final Duration gap;
 
-  Future<void> _report(String action, double progress) async {
-    if (_last == action || _last == 'stop') return;
-    _last = action;
+  String? _sent;
+  DateTime? _sentAt;
+  bool _stopped = false;
+  ({String action, double progress})? _pending;
+  Completer<void>? _waiting;
+
+  Future<void> _report(String action, double progress) {
+    if (_stopped) return Future.value();
+    if (action == 'stop') _stopped = true;
+    final waiting = _waiting;
+    if (waiting != null) {
+      // A write is already waiting out the gap: it sends this one instead.
+      _pending = (action: action, progress: progress);
+      return waiting.future;
+    }
+    if (action == _sent) return Future.value();
+    _pending = (action: action, progress: progress);
+    final since = _sentAt == null ? gap : DateTime.now().difference(_sentAt!);
+    if (since >= gap) return _flush();
+    final done = _waiting = Completer<void>();
+    Timer(gap - since, () {
+      _waiting = null;
+      done.complete(_flush());
+    });
+    return done.future;
+  }
+
+  Future<void> _flush() async {
+    final p = _pending;
+    _pending = null;
+    if (p == null || p.action == _sent) return;
+    _sent = p.action;
+    _sentAt = DateTime.now();
     await _send(
       ScrobbleRequest(
-        action: action,
+        action: p.action,
         kind: kind,
         imdb: imdb,
         season: season,
         episode: episode,
-        progress: (progress * 100).clamp(0, 100).toDouble(),
+        progress: (p.progress * 100).clamp(0, 100).toDouble(),
       ),
     );
   }

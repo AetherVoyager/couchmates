@@ -7,7 +7,7 @@ void main() {
 
   test('reports start, pause, resume and stop once each', () async {
     final sent = <ScrobbleRequest>[];
-    final s = Scrobbler.forTitle((r) async => sent.add(r), meta: show, video: ep)!;
+    final s = Scrobbler.forTitle((r) async => sent.add(r), meta: show, video: ep, gap: Duration.zero)!;
     await s.playing(true, 0.1);
     await s.playing(true, 0.2); // repeat: dropped
     await s.playing(false, 0.3);
@@ -17,6 +17,25 @@ void main() {
     expect(sent.map((r) => r.action), ['start', 'pause', 'start', 'stop']);
     expect(sent.last.progress, 95);
     expect([sent.first.kind, sent.first.season, sent.first.episode], ['episode', 1, 2]);
+  });
+
+  test('keeps writes a gap apart and sends only where playback ended up', () async {
+    final sent = <ScrobbleRequest>[];
+    const gap = Duration(milliseconds: 300);
+    final s = Scrobbler.forTitle((r) async => sent.add(r), meta: show, video: ep, gap: gap)!;
+    final watch = Stopwatch()..start();
+    await s.playing(true, 0.1);
+    expect(sent.map((r) => r.action), ['start']);
+    // Paused and resumed inside the gap: nothing new to tell.
+    final pause = s.playing(false, 0.2);
+    final resume = s.playing(true, 0.2);
+    await Future.wait([pause, resume]);
+    expect(sent.map((r) => r.action), ['start']);
+    // Closed soon after: the stop waits out the gap, then goes.
+    await s.stopped(0.5);
+    expect(watch.elapsed, greaterThanOrEqualTo(gap));
+    expect(sent.map((r) => r.action), ['start', 'stop']);
+    expect(sent.last.progress, 50);
   });
 
   test('only IMDb titles scrobble', () {

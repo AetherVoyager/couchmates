@@ -40,7 +40,7 @@ dependencies:
 
 dev_dependencies:
   archive: ^4.0.9
-  # scripts/release and scripts/codegen hash files with it.
+  # scripts/codegen hashes files with it.
   crypto: ^3.0.7
   flutter_test:
     sdk: flutter
