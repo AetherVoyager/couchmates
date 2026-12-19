@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.19)
 project(couchmates LANGUAGES CXX)
 
-# libmpv comes from our unified build repository
-# (https://github.com/edde746/mpv-build), which publishes per-commit,
-# content-addressed dev packages in the classic mpv-dev shape:
+# libmpv is built by https://github.com/edde746/mpv-build and mirrored
+# unchanged on Couchmates' build-deps-1 prerelease. Its per-commit,
+# content-addressed dev packages are in the classic mpv-dev shape:
 # libmpv-2.dll, libmpv.dll.a and include/mpv/*.h at the archive root.
 # The asset name and checksum per arch are read from mpv-build.lock.json,
 # the single pin shared with Android and Linux (moved by

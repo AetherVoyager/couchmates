@@ -51,7 +51,7 @@
       }
     },
     "windows": {
-      "assetBase": "https://github.com/edde746/mpv-build/releases/download/binaries-42bac6793cc8",
+      "assetBase": "https://github.com/AetherVoyager/couchmates/releases/download/build-deps-1",
       "assets": {
         "aarch64": {
           "asset": "libmpv-windows-2f8afcbefc37-aarch64.zip",
