@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../theme.dart';
 import '../watch_together/watch_together_sheet.dart';
+import '../widgets/art_color.dart';
 import '../widgets/poster.dart';
 import 'details_extras.dart';
 import 'details_requests.dart';
@@ -36,6 +37,20 @@ class _DetailsScreenState extends State<DetailsScreen> {
   String? _infoFor;
   int? _season;
 
+  /// The page colour from the title's backdrop, like home's.
+  Color? _tint;
+  String? _tintFor;
+
+  void _tintFrom(String? url) {
+    if (url == null || url == _tintFor) return;
+    _tintFor = url;
+    unawaited(
+      artColor(url).then((c) {
+        if (mounted && c != null && _tintFor == url) setState(() => _tint = pageTintFrom(c));
+      }),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -48,7 +63,10 @@ class _DetailsScreenState extends State<DetailsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _tintFrom(widget.item.background);
+    final surface = Theme.of(context).colorScheme.surface;
     return Scaffold(
+      backgroundColor: _tint ?? surface,
       extendBodyBehindAppBar: true,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -96,7 +114,8 @@ class _DetailsScreenState extends State<DetailsScreen> {
     final season = _season != null && seasons.contains(_season) ? _season : (seasons.isEmpty ? null : seasons.first);
     final episodes = season == null ? const <StremioVideo>[] : listing.episodesOf(season);
     final missing = lookup.missing();
-    final bg = Theme.of(context).colorScheme.surface;
+    _tintFrom(meta.background);
+    final bg = _tint ?? Theme.of(context).colorScheme.surface;
     final hasArt = meta.background != null;
 
     final header = _Header(meta: meta, info: info, lookup: lookup);

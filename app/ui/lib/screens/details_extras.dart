@@ -81,11 +81,13 @@ class InfoRows extends StatelessWidget {
       if (r != null) (meta.isSeries ? 'First aired' : 'Released', '${r.day} ${_months[r.month - 1]} ${r.year}'),
     ];
     if (rows.isEmpty) return const SizedBox.shrink();
-    return Center(
+    final gutter = pageGutter(context);
+    return Align(
+      alignment: Alignment.topLeft,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: maxContentWidth),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+          padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 0),
           child: SizedBox(
             width: double.infinity,
             child: Wrap(
@@ -132,7 +134,7 @@ class ExtrasRow extends StatelessWidget {
         height: 196,
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 24),
+          padding: EdgeInsets.symmetric(horizontal: pageGutter(context)),
           itemCount: videos.length,
           separatorBuilder: (_, _) => const SizedBox(width: 14),
           itemBuilder: (_, i) {
@@ -188,7 +190,7 @@ class CastRow extends StatelessWidget {
         height: 178,
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 24),
+          padding: EdgeInsets.symmetric(horizontal: pageGutter(context)),
           itemCount: cast.length,
           separatorBuilder: (_, _) => const SizedBox(width: 16),
           itemBuilder: (_, i) {
@@ -245,14 +247,16 @@ class _Section extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
+    final gutter = pageGutter(context);
+    return Align(
+      alignment: Alignment.topLeft,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: maxContentWidth),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
+              padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 12),
               child: Text(title, style: Theme.of(context).textTheme.titleLarge),
             ),
             child,

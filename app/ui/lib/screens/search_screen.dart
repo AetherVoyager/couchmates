@@ -75,7 +75,16 @@ class _SearchViewState extends State<SearchView> {
             hintText: 'Search any movie or show',
             prefixIcon: const Icon(Icons.search),
             filled: true,
-            fillColor: Colors.black,
+            fillColor: Colors.white.withValues(alpha: 0.07),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide(color: theme.colorScheme.primary.withValues(alpha: 0.7), width: 1.5),
+            ),
             suffixIcon: ListenableBuilder(
               listenable: _query,
               builder: (_, _) => _query.text.isEmpty
@@ -88,11 +97,6 @@ class _SearchViewState extends State<SearchView> {
                         _search('');
                       },
                     ),
-            ),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(4)),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(4),
-              borderSide: const BorderSide(color: Colors.white38),
             ),
           ),
           textInputAction: TextInputAction.search,
