@@ -360,26 +360,41 @@ class _TopBar extends StatelessWidget {
                   _BarTab(label: 'Home', selected: page is _HomePage, onTap: () => onGo(const _HomePage())),
                   if (byType.isNotEmpty)
                     MenuAnchor(
-                      alignmentOffset: const Offset(0, 6),
+                      alignmentOffset: const Offset(0, 4),
+                      // A panel in the page's own colour, like the bar it drops from.
+                      style: MenuStyle(
+                        backgroundColor: WidgetStatePropertyAll(Color.lerp(color, Colors.white, 0.07)),
+                        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+                        elevation: const WidgetStatePropertyAll(6),
+                        shadowColor: WidgetStatePropertyAll(Colors.black.withValues(alpha: 0.35)),
+                        padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
+                        minimumSize: const WidgetStatePropertyAll(Size(260, 0)),
+                        shape: WidgetStatePropertyAll(
+                          RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+                          ),
+                        ),
+                      ),
                       menuChildren: [
-                        for (final MapEntry(key: type, value: list) in byType.entries) ...[
+                        for (final (i, MapEntry(key: type, value: list)) in byType.entries.indexed) ...[
                           if (byType.length > 1)
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                              padding: EdgeInsets.fromLTRB(14, i == 0 ? 6 : 14, 14, 6),
                               child: Text(
-                                typeLabel(type),
-                                style: theme.textTheme.labelMedium?.copyWith(color: Cinema.faint),
+                                typeLabel(type).toUpperCase(),
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: Colors.white.withValues(alpha: 0.5),
+                                  letterSpacing: 1.2,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                           for (final row in list)
-                            MenuItemButton(
+                            _LibraryItem(
+                              label: byType.length > 1 ? row.catalog.name : row.title,
+                              selected: current == _catalogKey(row.catalog),
                               onPressed: () => onGo(_CatalogPage(row)),
-                              child: Text(
-                                byType.length > 1 ? row.catalog.name : row.title,
-                                style: TextStyle(
-                                  fontWeight: current == _catalogKey(row.catalog) ? FontWeight.w700 : FontWeight.w400,
-                                ),
-                              ),
                             ),
                         ],
                       ],
@@ -418,6 +433,45 @@ class _TopBar extends StatelessWidget {
           const SizedBox(width: 4),
           const ProfileButton(),
         ],
+      ),
+    );
+  }
+}
+
+/// One library in the Libraries menu; the open one is marked with a check.
+class _LibraryItem extends StatelessWidget {
+  const _LibraryItem({required this.label, required this.selected, required this.onPressed});
+
+  final String label;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return MenuItemButton(
+      onPressed: onPressed,
+      style: ButtonStyle(
+        minimumSize: const WidgetStatePropertyAll(Size(244, 42)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 14)),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.hovered) || states.contains(WidgetState.focused)
+              ? Colors.white.withValues(alpha: 0.09)
+              : selected
+              ? Colors.white.withValues(alpha: 0.05)
+              : Colors.transparent,
+        ),
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      ),
+      trailingIcon: selected ? Icon(Icons.check_rounded, size: 18, color: theme.colorScheme.primary) : null,
+      child: Text(
+        label,
+        style: theme.textTheme.bodyLarge?.copyWith(
+          fontSize: 15,
+          color: selected ? Colors.white : Colors.white.withValues(alpha: 0.82),
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+        ),
       ),
     );
   }
