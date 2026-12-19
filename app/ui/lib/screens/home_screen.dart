@@ -13,6 +13,7 @@ import '../theme.dart';
 import '../watch_together/watch_together.dart';
 import '../watch_together/watch_together_sheet.dart';
 import '../widgets/art_color.dart';
+import '../widgets/couch_mark.dart';
 import '../widgets/poster.dart';
 import 'catalog_screen.dart';
 import 'details_requests.dart';
@@ -342,7 +343,7 @@ class _TopBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Row(
                 children: [
-                  const _Logo(size: 34),
+                  const _Logo(size: 42),
                   if (width >= 1100) ...[
                     const SizedBox(width: 10),
                     Text('Couchmates', style: theme.textTheme.titleLarge?.copyWith(fontSize: 20, color: Colors.white)),
@@ -911,10 +912,7 @@ class _Logo extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(size / 4),
-    child: Image.asset('assets/couchmates.png', width: size, height: size, semanticLabel: 'Couchmates'),
-  );
+  Widget build(BuildContext context) => CouchMark(size: size);
 }
 
 class _RefreshButton extends StatelessWidget {
