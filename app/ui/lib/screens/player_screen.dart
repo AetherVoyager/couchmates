@@ -754,7 +754,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _setFullscreen(bool on) async {
-    if (!(Platform.isWindows)) {
+    if (!Platform.isWindows && !Platform.isLinux) {
       await SystemChrome.setEnabledSystemUIMode(on ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
     } else {
       try {
@@ -788,6 +788,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (key != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
       _closeSubtitleSearch();
       return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.tab) {
+      _bump();
+      return KeyEventResult.ignored;
     }
     if (_delayKey(key)) {
       _bump();
@@ -886,14 +890,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       right: 16,
                       child: DelayPanel(delays: _delays, onClose: () => setState(() => _showDelays = false)),
                     ),
-                  AnimatedOpacity(
-                    opacity: _controlsVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 200),
-                    child: IgnorePointer(ignoring: !_controlsVisible, child: _controls(context, watch)),
+                  IgnorePointer(
+                    ignoring: !controls,
+                    child: ExcludeFocus(excluding: !controls, child: _controls(context, watch)),
                   ),
                   if (_showSkipIntro(room))
                     AnimatedPositioned(
-                      duration: const Duration(milliseconds: 200),
+                      duration: _motionDuration(context),
+                      curve: Curves.easeOutCubic,
                       right: 24,
                       bottom: _controlsVisible ? 128 : 32,
                       child: FilledButton.icon(
@@ -935,46 +939,74 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
+  // Only animate the edge scrims. The video itself stays on the native surface.
+  Widget _band({required bool top, required Widget child}) {
+    final edge = top ? Alignment.topCenter : Alignment.bottomCenter;
+    final duration = _motionDuration(context);
+    return Align(
+      alignment: edge,
+      child: AnimatedSlide(
+        offset: _controlsVisible ? Offset.zero : Offset(0, top ? -0.12 : 0.12),
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        child: AnimatedOpacity(
+          opacity: _controlsVisible ? 1 : 0,
+          duration: duration,
+          curve: Curves.easeOut,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: edge,
+                end: -edge,
+                colors: const [Color(0xE006070D), Color(0x9906070D), Color(0x0006070D)],
+                stops: const [0, 0.46, 1],
+              ),
+            ),
+            child: SafeArea(top: top, bottom: !top, child: child),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _controls(BuildContext context, WatchTogether watch) {
     final room = watch.room;
-    final shade = Colors.black.withValues(alpha: 0.6);
-    final position = _dragging != null ? Duration(milliseconds: _dragging!.round()) : _position;
-    final max = _duration.inMilliseconds.toDouble();
-    return Column(
+    final size = MediaQuery.sizeOf(context);
+    final compact = size.width < 720;
+    final inset = compact ? 10.0 : 28.0;
+    final fade = size.height < 300 ? 6.0 : 36.0;
+    return Stack(
       children: [
-        Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [shade, Colors.transparent],
-            ),
-          ),
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
-          child: SafeArea(
-            bottom: false,
+        _band(
+          top: true,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(inset, compact ? 6 : 14, inset, fade),
             child: Row(
               children: [
                 IconButton(
                   tooltip: 'Back',
-                  icon: const Icon(Icons.arrow_back, color: Colors.white),
+                  icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
                   onPressed: () => Navigator.of(context).maybePop(),
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     _p.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 18),
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: Colors.white,
+                      fontSize: compact ? 17 : 22,
+                      shadows: const [Shadow(blurRadius: 10, color: Colors.black54)],
+                    ),
                   ),
                 ),
-                if (room?.inRoom == true) ...[
-                  Chip(
-                    avatar: const Icon(Icons.groups_rounded, size: 18),
-                    label: Text('${room!.people.length} · ${room.code ?? ''}'),
-                  ),
-                  const SizedBox(width: 4),
+                if (room != null && room.inRoom) ...[
+                  if (!compact)
+                    Chip(
+                      avatar: const Icon(Icons.groups_rounded, size: 18),
+                      label: Text('${room.people.length} · ${room.code ?? ''}'),
+                    ),
                   const VoiceButton(),
                 ],
                 IconButton(
@@ -986,131 +1018,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ),
           ),
         ),
-        const Spacer(),
-        Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.bottomCenter,
-              end: Alignment.topCenter,
-              colors: [shade, Colors.transparent],
-            ),
-          ),
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-          child: SafeArea(
-            top: false,
+        _band(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(inset, fade, inset, compact ? 8 : 16),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    Text(_fmt(position), style: const TextStyle(color: Colors.white)),
-                    Expanded(
-                      child: Slider(
-                        value: max <= 0 ? 0 : position.inMilliseconds.clamp(0, max).toDouble(),
-                        max: max <= 0 ? 1 : max,
-                        onChangeStart: (v) => setState(() => _dragging = v),
-                        onChanged: (v) => setState(() => _dragging = v),
-                        onChangeEnd: (v) {
-                          setState(() => _dragging = null);
-                          _seekTo(Duration(milliseconds: v.round()));
-                        },
-                      ),
-                    ),
-                    Text(_fmt(_duration), style: const TextStyle(color: Colors.white)),
-                  ],
+                _Timeline(
+                  position: _position,
+                  duration: _duration,
+                  dragging: _dragging,
+                  onDrag: (v) => setState(() => _dragging = v),
+                  onSeek: (v) {
+                    setState(() => _dragging = null);
+                    _seekTo(Duration(milliseconds: v.round()));
+                  },
                 ),
-                Row(
-                  children: [
-                    IconButton(
-                      tooltip: 'Back ${_settings.get(Settings.seekBack)} seconds',
-                      icon: Icon(_backIcon(_settings.get(Settings.seekBack)), color: Colors.white),
-                      onPressed: () => _seekBy(-_settings.get(Settings.seekBack)),
-                    ),
-                    IconButton(
-                      tooltip: _playing ? 'Pause' : 'Play',
-                      iconSize: 40,
-                      icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white),
-                      onPressed: _togglePlay,
-                    ),
-                    IconButton(
-                      tooltip: 'Forward ${_settings.get(Settings.seekForward)} seconds',
-                      icon: Icon(_forwardIcon(_settings.get(Settings.seekForward)), color: Colors.white),
-                      onPressed: () => _seekBy(_settings.get(Settings.seekForward)),
-                    ),
-                    if (_nextEpisode != null)
-                      IconButton(
-                        tooltip: 'Next episode',
-                        icon: const Icon(Icons.skip_next_rounded, color: Colors.white),
-                        onPressed: () => _playNext(_nextEpisode!),
-                      ),
-                    const SizedBox(width: 4),
-                    _volumeControl(),
-                    const Spacer(),
-                    _trackMenu(
-                      icon: Icons.audiotrack_outlined,
-                      tooltip: 'Audio',
-                      items: [
-                        for (final (i, t) in _tracks.audio.indexed)
-                          (
-                            label: TrackLabelBuilder.audioLabel(
-                              title: t.title,
-                              language: t.language,
-                              codec: t.codec,
-                              channels: t.channels,
-                              index: i,
-                            ).primary,
-                            selected: _selection.audio?.id == t.id,
-                            onTap: () => _player.selectAudioTrack(t),
-                          ),
-                        (label: 'Audio delay…', selected: false, onTap: () async => _openDelays()),
-                      ],
-                    ),
-                    _trackMenu(
-                      icon: Icons.subtitles_outlined,
-                      tooltip: 'Subtitles',
-                      items: [
-                        (
-                          label: 'Off',
-                          selected: _selection.subtitle == null || _selection.subtitle?.id == 'no',
-                          onTap: () => _player.selectSubtitleTrack(mpv.SubtitleTrack.off),
-                        ),
-                        for (final (i, t) in _tracks.subtitle.indexed)
-                          (
-                            label: TrackLabelBuilder.subtitleLabel(
-                              title: t.title,
-                              language: t.language,
-                              codec: t.codec,
-                              forced: t.isForced,
-                              index: i,
-                            ).primary,
-                            selected: _selection.subtitle?.id == t.id,
-                            onTap: () => _player.selectSubtitleTrack(t),
-                          ),
-                        for (final (i, sub) in _onlineChoices.indexed)
-                          (
-                            label:
-                                '${TrackLabelBuilder.subtitleLabel(language: sub.language, index: i).primary} · online',
-                            selected: false,
-                            onTap: () => _addOnline(sub),
-                          ),
-                        (label: 'Search subtitles…', selected: false, onTap: () async => _openSubtitleSearch()),
-                        (label: 'Subtitle delay…', selected: false, onTap: () async => _openDelays()),
-                      ],
-                    ),
-                    IconButton(
-                      tooltip: 'Media info',
-                      icon: Icon(_showInfo ? Icons.info : Icons.info_outline, color: Colors.white),
-                      onPressed: () => setState(() {
-                        _showInfo = !_showInfo;
-                        if (_showInfo) _showDelays = false;
-                      }),
-                    ),
-                    IconButton(
-                      tooltip: _fullscreen ? 'Exit full screen' : 'Full screen',
-                      icon: Icon(_fullscreen ? Icons.fullscreen_exit : Icons.fullscreen, color: Colors.white),
-                      onPressed: () => _setFullscreen(!_fullscreen),
-                    ),
-                  ],
-                ),
+                _actions(compact),
               ],
             ),
           ),
@@ -1119,9 +1044,145 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
-  /// Mute button and slider. The slider shows the chosen level even while
-  /// muted (dimmed), so unmuting returns to it.
-  Widget _volumeControl() {
+  Widget _actions(bool compact) {
+    final transport = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!compact && _nextEpisode != null) const SizedBox(width: 48),
+        IconButton(
+          tooltip: 'Back ${_settings.get(Settings.seekBack)} seconds',
+          icon: Icon(_backIcon(_settings.get(Settings.seekBack)), color: Colors.white),
+          onPressed: () => _seekBy(-_settings.get(Settings.seekBack)),
+        ),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 10),
+          child: IconButton.filled(
+            tooltip: _playing ? 'Pause' : 'Play',
+            style: IconButton.styleFrom(
+              foregroundColor: const Color(0xFF10111B),
+              backgroundColor: Colors.white,
+              minimumSize: const Size.square(48),
+            ),
+            iconSize: 30,
+            icon: AnimatedSwitcher(
+              duration: _motionDuration(context),
+              transitionBuilder: (child, a) => FadeTransition(
+                opacity: a,
+                child: ScaleTransition(scale: Tween(begin: 0.74, end: 1.0).animate(a), child: child),
+              ),
+              child: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, key: ValueKey(_playing)),
+            ),
+            onPressed: _togglePlay,
+          ),
+        ),
+        IconButton(
+          tooltip: 'Forward ${_settings.get(Settings.seekForward)} seconds',
+          icon: Icon(_forwardIcon(_settings.get(Settings.seekForward)), color: Colors.white),
+          onPressed: () => _seekBy(_settings.get(Settings.seekForward)),
+        ),
+        if (_nextEpisode != null)
+          IconButton(
+            tooltip: 'Next episode',
+            icon: const Icon(Icons.skip_next_rounded, color: Colors.white),
+            onPressed: () => _playNext(_nextEpisode!),
+          ),
+      ],
+    );
+    final options = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _trackMenu(
+          icon: Icons.audiotrack_outlined,
+          tooltip: 'Audio',
+          items: [
+            for (final (i, t) in _tracks.audio.indexed)
+              (
+                label: TrackLabelBuilder.audioLabel(
+                  title: t.title,
+                  language: t.language,
+                  codec: t.codec,
+                  channels: t.channels,
+                  index: i,
+                ).primary,
+                selected: _selection.audio?.id == t.id,
+                onTap: () => _player.selectAudioTrack(t),
+              ),
+            (label: 'Audio delay…', selected: false, onTap: () async => _openDelays()),
+          ],
+        ),
+        _trackMenu(
+          icon: Icons.subtitles_outlined,
+          tooltip: 'Subtitles',
+          items: [
+            (
+              label: 'Off',
+              selected: _selection.subtitle == null || _selection.subtitle?.id == 'no',
+              onTap: () => _player.selectSubtitleTrack(mpv.SubtitleTrack.off),
+            ),
+            for (final (i, t) in _tracks.subtitle.indexed)
+              (
+                label: TrackLabelBuilder.subtitleLabel(
+                  title: t.title,
+                  language: t.language,
+                  codec: t.codec,
+                  forced: t.isForced,
+                  index: i,
+                ).primary,
+                selected: _selection.subtitle?.id == t.id,
+                onTap: () => _player.selectSubtitleTrack(t),
+              ),
+            for (final (i, sub) in _onlineChoices.indexed)
+              (
+                label: '${TrackLabelBuilder.subtitleLabel(language: sub.language, index: i).primary} · online',
+                selected: false,
+                onTap: () => _addOnline(sub),
+              ),
+            (label: 'Search subtitles…', selected: false, onTap: () async => _openSubtitleSearch()),
+            (label: 'Subtitle delay…', selected: false, onTap: () async => _openDelays()),
+          ],
+        ),
+        IconButton(
+          tooltip: 'Media info',
+          icon: Icon(_showInfo ? Icons.info : Icons.info_outline, color: Colors.white),
+          onPressed: () => setState(() {
+            _showInfo = !_showInfo;
+            if (_showInfo) _showDelays = false;
+          }),
+        ),
+        IconButton(
+          tooltip: _fullscreen ? 'Exit full screen' : 'Full screen',
+          icon: Icon(_fullscreen ? Icons.fullscreen_exit : Icons.fullscreen, color: Colors.white),
+          onPressed: () => _setFullscreen(!_fullscreen),
+        ),
+      ],
+    );
+    final volume = _volumeControl(compact);
+    if (compact) {
+      return Row(
+        children: [
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(mainAxisSize: MainAxisSize.min, children: [transport, volume, options]),
+            ),
+          ),
+        ],
+      );
+    }
+    return Row(
+      children: [
+        Expanded(
+          child: Align(alignment: Alignment.centerLeft, child: volume),
+        ),
+        transport,
+        Expanded(
+          child: Align(alignment: Alignment.centerRight, child: options),
+        ),
+      ],
+    );
+  }
+
+  Widget _volumeControl(bool compact) {
     final level = _muted ? 0.0 : _volume;
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -1132,9 +1193,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
           onPressed: () => _toggleMute(toast: false),
         ),
         SizedBox(
-          width: 120,
+          width: compact ? 78 : 120,
           child: SliderTheme(
             data: SliderTheme.of(context).copyWith(
+              activeTrackColor: Colors.white,
+              trackShape: const RoundedRectSliderTrackShape(),
               trackHeight: 3,
               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
@@ -1151,13 +1214,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ),
           ),
         ),
-        SizedBox(
-          width: 40,
-          child: Text(
-            '${level.round()}%',
-            style: const TextStyle(color: Colors.white70, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]),
+        if (!compact)
+          SizedBox(
+            width: 40,
+            child: Text(
+              '${level.round()}%',
+              style: const TextStyle(color: Colors.white70, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]),
+            ),
           ),
-        ),
       ],
     );
   }
@@ -1187,6 +1251,131 @@ class _PlayerScreenState extends State<PlayerScreen> {
       itemBuilder: (_) => [
         for (final (i, item) in items.indexed)
           CheckedPopupMenuItem(value: i, checked: item.selected, child: Text(item.label)),
+      ],
+    );
+  }
+}
+
+Duration _motionDuration(BuildContext context) =>
+    MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180);
+
+/// Hovering previews the time without seeking or rebuilding the player.
+class _Timeline extends StatefulWidget {
+  const _Timeline({
+    required this.position,
+    required this.duration,
+    required this.dragging,
+    required this.onDrag,
+    required this.onSeek,
+  });
+
+  final Duration position;
+  final Duration duration;
+  final double? dragging;
+  final ValueChanged<double> onDrag;
+  final ValueChanged<double> onSeek;
+
+  @override
+  State<_Timeline> createState() => _TimelineState();
+}
+
+class _TimelineState extends State<_Timeline> {
+  double? _hover;
+
+  @override
+  Widget build(BuildContext context) {
+    final max = widget.duration.inMilliseconds.toDouble();
+    final value = widget.dragging ?? widget.position.inMilliseconds.toDouble();
+    final position = Duration(milliseconds: value.round());
+    final duration = _motionDuration(context);
+    const numbers = TextStyle(
+      color: Colors.white,
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      fontFeatures: [FontFeature.tabularFigures()],
+    );
+    return Row(
+      children: [
+        Text(_fmt(position), style: numbers),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SizedBox(
+              height: 40,
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final width = box.maxWidth;
+                  final preview = max <= 0
+                      ? null
+                      : widget.dragging != null
+                      ? (value / max).clamp(0.0, 1.0)
+                      : _hover;
+                  final rtl = Directionality.of(context) == TextDirection.rtl;
+                  return MouseRegion(
+                    onHover: (event) {
+                      if (width <= 0 || max <= 0) return;
+                      final fraction = (event.localPosition.dx / width).clamp(0.0, 1.0);
+                      setState(() => _hover = rtl ? 1 - fraction : fraction);
+                    },
+                    onExit: (_) => setState(() => _hover = null),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      clipBehavior: Clip.none,
+                      children: [
+                        TweenAnimationBuilder<double>(
+                          tween: Tween(end: preview == null ? 0.0 : 1.0),
+                          duration: duration,
+                          curve: Curves.easeOutCubic,
+                          builder: (context, t, child) => SliderTheme(
+                            data: SliderTheme.of(context).copyWith(
+                              trackShape: const RoundedRectSliderTrackShape(),
+                              trackHeight: 3 + 2 * t,
+                              thumbShape: RoundSliderThumbShape(enabledThumbRadius: 4 + 3 * t),
+                              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                              inactiveTrackColor: Colors.white30,
+                            ),
+                            child: child!,
+                          ),
+                          child: Slider(
+                            padding: EdgeInsets.zero,
+                            value: max <= 0 ? 0 : value.clamp(0, max).toDouble(),
+                            max: max <= 0 ? 1 : max,
+                            onChangeStart: widget.onDrag,
+                            onChanged: max <= 0 ? null : widget.onDrag,
+                            onChangeEnd: widget.onSeek,
+                            semanticFormatterCallback: (v) => _fmt(Duration(milliseconds: v.round())),
+                          ),
+                        ),
+                        if (preview != null && width > 92)
+                          Positioned(
+                            bottom: 36,
+                            left: ((rtl ? 1 - preview : preview) * width - 44).clamp(0.0, width - 88),
+                            width: 88,
+                            child: IgnorePointer(
+                              child: Center(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xED10111B),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.white24),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    child: Text(_fmt(Duration(milliseconds: (preview * max).round())), style: numbers),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+        Text(_fmt(widget.duration), style: numbers.copyWith(color: Colors.white70)),
       ],
     );
   }

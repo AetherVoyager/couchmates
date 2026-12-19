@@ -130,13 +130,17 @@ class _HomeScreenState extends State<HomeScreen> {
         if (_history.length > 30) _history.removeAt(0);
       }
       _page = page;
+      _scrolled = false;
     });
   }
 
   /// Back to the page before; home when there's none.
   void _back() {
     if (_page is _HomePage) return;
-    setState(() => _page = _history.isEmpty ? const _HomePage() : _history.removeLast());
+    setState(() {
+      _page = _history.isEmpty ? const _HomePage() : _history.removeLast();
+      _scrolled = false;
+    });
   }
 
   static bool _samePage(_Page a, _Page b) => switch ((a, b)) {
@@ -156,7 +160,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final rows = snap.data ?? const <HomeRow>[];
         return LayoutBuilder(
           builder: (context, box) {
-            final narrow = box.maxWidth < 720;
+            final narrow = box.maxWidth < 820 || MediaQuery.textScalerOf(context).scale(15) > 19;
             Widget pane({required bool pinned, VoidCallback? onPin, VoidCallback? onPicked}) => _SidePane(
               rows: rows,
               page: _page,
@@ -191,6 +195,8 @@ class _HomeScreenState extends State<HomeScreen> {
               },
               child: CallbackShortcuts(
                 bindings: {
+                  if (catalog != null)
+                    const SingleActivator(LogicalKeyboardKey.keyK, control: true): () => _go(const _SearchPage()),
                   const SingleActivator(LogicalKeyboardKey.escape): _back,
                   const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): _back,
                   const SingleActivator(LogicalKeyboardKey.browserBack): _back,
@@ -324,10 +330,10 @@ class _TopBar extends StatelessWidget {
       byType.putIfAbsent(r.catalog.type, () => []).add(r);
     }
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 250),
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 240),
       height: _barHeight,
       decoration: BoxDecoration(
-        color: solid ? color.withValues(alpha: 0.97) : color.withValues(alpha: 0),
+        color: solid ? Color.alphaBlend(Colors.black38, color) : Colors.transparent,
         border: Border(
           bottom: BorderSide(color: Colors.white.withValues(alpha: solid ? 0.06 : 0)),
         ),
@@ -478,7 +484,7 @@ class _LibraryItem extends StatelessWidget {
   }
 }
 
-/// A place in the menu bar: its name, brighter and underlined when open.
+/// A menu destination with a persistent selection and a lighter hover state.
 class _BarTab extends StatefulWidget {
   const _BarTab({required this.label, required this.selected, required this.onTap, this.badge = false, this.trailing});
 
@@ -513,6 +519,7 @@ class _BarTabState extends State<_BarTab> {
       ),
     );
     if (w.badge) label = Badge(smallSize: 7, backgroundColor: theme.colorScheme.primary, child: label);
+    final duration = MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 190);
     return Semantics(
       button: true,
       selected: w.selected,
@@ -520,31 +527,35 @@ class _BarTabState extends State<_BarTab> {
         onTap: w.onTap,
         onHover: (h) => setState(() => _hover = h),
         hoverColor: Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          child: SizedBox(
-            height: _barHeight,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const SizedBox(height: 4),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    label,
-                    if (w.trailing != null) Icon(w.trailing, size: 18, color: color),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  width: w.selected ? 22 : 0,
-                  height: 3,
-                  decoration: BoxDecoration(color: theme.colorScheme.primary, borderRadius: BorderRadius.circular(2)),
-                ),
-              ],
+        borderRadius: BorderRadius.circular(24),
+        child: AnimatedContainer(
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          height: 38,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(
+              alpha: w.selected
+                  ? 0.16
+                  : _hover
+                  ? 0.085
+                  : 0,
             ),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white.withValues(alpha: w.selected ? 0.19 : 0)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              label,
+              if (w.trailing != null)
+                AnimatedSlide(
+                  offset: Offset(0, _hover ? 0.1 : 0),
+                  duration: duration,
+                  child: Icon(w.trailing, size: 18, color: color),
+                ),
+            ],
           ),
         ),
       ),
@@ -573,11 +584,11 @@ class _SearchPill extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: SizedBox(
-          width: compact ? 40 : 240,
+          width: compact ? 40 : 210,
           height: 40,
           child: compact
               ? Tooltip(
-                  message: 'Search',
+                  message: 'Search (Ctrl+K)',
                   child: Icon(Icons.search_rounded, size: 20, color: Colors.white.withValues(alpha: 0.8)),
                 )
               : Row(
@@ -587,11 +598,20 @@ class _SearchPill extends StatelessWidget {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Search movies and shows',
+                        'Search',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(color: Colors.white.withValues(alpha: 0.65)),
                       ),
+                    ),
+                    Container(
+                      margin: const EdgeInsets.only(right: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.white24),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text('Ctrl K', style: theme.textTheme.labelSmall?.copyWith(color: Colors.white70)),
                     ),
                   ],
                 ),
@@ -1224,12 +1244,22 @@ class _Content extends StatelessWidget {
               child: b,
             ),
           Expanded(
-            child: page is _HomePage && catalog != null
-                ? body
-                : Padding(
-                    padding: EdgeInsets.only(left: inset),
-                    child: body,
-                  ),
+            child: TweenAnimationBuilder<double>(
+              key: ObjectKey(page),
+              tween: Tween(begin: 0, end: 1),
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 280),
+              curve: Curves.easeOutCubic,
+              builder: (_, t, child) => Opacity(
+                opacity: t,
+                child: Transform.translate(offset: Offset(0, 12 * (1 - t)), child: child),
+              ),
+              child: page is _HomePage && catalog != null
+                  ? body
+                  : Padding(
+                      padding: EdgeInsets.only(left: inset),
+                      child: body,
+                    ),
+            ),
           ),
         ],
       ),
@@ -1371,8 +1401,7 @@ const _heroCount = 6;
 const _heroDwell = Duration(seconds: 9);
 
 /// The top of home: a few featured titles, one at a time, cross-fading on
-/// their own. Hovering holds the current one; the bars at the bottom right
-/// show the time left and pick a title.
+/// their own. The filmstrip lets viewers pause or choose another title.
 class _Hero extends StatefulWidget {
   const _Hero({required this.items, required this.inset});
 
@@ -1391,7 +1420,8 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
   int _index = 0;
   bool _hover = false;
 
-  bool get _rotates => widget.items.length > 1 && !MediaQuery.disableAnimationsOf(context);
+  bool _paused = false;
+  bool get _rotates => !_paused && widget.items.length > 1 && !MediaQuery.disableAnimationsOf(context);
 
   @override
   void didChangeDependencies() {
@@ -1429,6 +1459,15 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
     precacheArt(context, next.logo);
   }
 
+  void _toggleRotation() {
+    setState(() => _paused = !_paused);
+    if (_paused) {
+      _clock.stop();
+    } else if (!_hover) {
+      unawaited(_clock.forward());
+    }
+  }
+
   void _show(int i) {
     setState(() => _index = i % widget.items.length);
     _prefetchNext();
@@ -1451,88 +1490,154 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final height = (size.height * 0.66).clamp(360.0, 700.0);
+    final compact = size.width < 960;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final height = (size.height * 0.65).clamp(compact ? 490.0 : 460.0, 720.0);
     final item = widget.items[_index];
     return MouseRegion(
       onEnter: (_) => _setHover(true),
       onExit: (_) => _setHover(false),
-      child: SizedBox(
-        height: height,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 900),
-              switchInCurve: Curves.easeOut,
-              switchOutCurve: Curves.easeIn,
-              layoutBuilder: (current, previous) => Stack(fit: StackFit.expand, children: [...previous, ?current]),
-              child: _Billboard(key: ValueKey(item.id), item: item, inset: widget.inset),
-            ),
-            if (widget.items.length > 1)
-              Positioned(
-                right: pageGutter(context),
-                bottom: 44,
-                child: _HeroBars(count: widget.items.length, index: _index, clock: _clock, onPick: _show),
+      child: GestureDetector(
+        onHorizontalDragEnd: (details) {
+          final speed = details.primaryVelocity ?? 0;
+          if (speed.abs() > 180) _show(_index - speed.sign.toInt());
+        },
+        child: SizedBox(
+          height: height,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedSwitcher(
+                duration: reduced ? Duration.zero : const Duration(milliseconds: 520),
+                switchInCurve: Curves.easeOut,
+                switchOutCurve: Curves.easeIn,
+                layoutBuilder: (current, previous) => Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    for (final old in previous) ExcludeFocus(child: IgnorePointer(child: old)),
+                    ?current,
+                  ],
+                ),
+                child: _Billboard(key: ValueKey(item.id), item: item, inset: widget.inset),
               ),
-          ],
+              if (widget.items.length > 1)
+                Positioned(
+                  right: pageGutter(context),
+                  bottom: compact ? 12 : 40,
+                  child: _Filmstrip(
+                    items: widget.items,
+                    index: _index,
+                    clock: _clock,
+                    onPick: _show,
+                    compact: compact,
+                    paused: _paused,
+                    onToggle: _toggleRotation,
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// One bar per featured title; the current one fills as its time runs.
-class _HeroBars extends StatelessWidget {
-  const _HeroBars({required this.count, required this.index, required this.clock, required this.onPick});
+/// All covers keep their hit targets while the selected frame expands.
+/// Only the small progress ring repaints while the title is on screen.
+class _Filmstrip extends StatelessWidget {
+  const _Filmstrip({
+    required this.items,
+    required this.index,
+    required this.clock,
+    required this.onPick,
+    required this.compact,
+    required this.paused,
+    required this.onToggle,
+  });
 
-  final int count;
+  final List<StremioMeta> items;
   final int index;
   final Animation<double> clock;
   final ValueChanged<int> onPick;
+  final bool compact;
+  final bool paused;
+  final VoidCallback onToggle;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 0; i < count; i++)
-          Semantics(
-            button: true,
-            selected: i == index,
-            label: 'Featured title ${i + 1} of $count',
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => onPick(i),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 10),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeOutCubic,
-                    width: i == index ? 40 : 16,
-                    height: 4,
-                    clipBehavior: Clip.antiAlias,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.28),
-                      borderRadius: BorderRadius.circular(2),
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final duration = reduced ? Duration.zero : const Duration(milliseconds: 320);
+    return Material(
+      color: Colors.black.withValues(alpha: 0.38),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Colors.white24),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!reduced)
+              IconButton(
+                onPressed: onToggle,
+                tooltip: paused ? 'Resume slideshow' : 'Pause slideshow',
+                icon: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    RepaintBoundary(
+                      child: AnimatedBuilder(
+                        animation: clock,
+                        builder: (_, _) => SizedBox.square(
+                          dimension: 28,
+                          child: CircularProgressIndicator(
+                            value: clock.value,
+                            strokeWidth: 2,
+                            color: Colors.white,
+                            backgroundColor: Colors.white24,
+                          ),
+                        ),
+                      ),
                     ),
-                    child: i == index
-                        ? AnimatedBuilder(
-                            animation: clock,
-                            builder: (_, _) => FractionallySizedBox(
-                              alignment: Alignment.centerLeft,
-                              widthFactor: clock.isAnimating || clock.value > 0 ? clock.value : 1,
-                              child: const ColoredBox(color: Colors.white),
-                            ),
-                          )
-                        : null,
+                    Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded, color: Colors.white, size: 17),
+                  ],
+                ),
+              ),
+            for (final (i, item) in items.indexed)
+              Semantics(
+                selected: i == index,
+                button: true,
+                child: Tooltip(
+                  message: item.name,
+                  child: InkWell(
+                    onTap: () => onPick(i),
+                    borderRadius: BorderRadius.circular(12),
+                    child: AnimatedContainer(
+                      curve: Curves.easeOutCubic,
+                      duration: duration,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      width: compact ? 31 : (i == index ? 94 : 39),
+                      height: compact ? 40 : 58,
+                      clipBehavior: Clip.antiAlias,
+                      foregroundDecoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: i == index ? Colors.white : Colors.transparent, width: 2),
+                        color: Colors.black.withValues(alpha: i == index ? 0 : 0.33),
+                      ),
+                      decoration: BoxDecoration(color: Cinema.card, borderRadius: BorderRadius.circular(10)),
+                      child: NetImage(
+                        i == index && !compact ? item.background : item.poster ?? item.background,
+                        fallback: Center(
+                          child: Text('${i + 1}', style: const TextStyle(color: Colors.white)),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-      ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1608,7 +1713,16 @@ class _BillboardState extends State<_Billboard> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            NetImage(meta.background, alignment: Alignment.topCenter),
+            TweenAnimationBuilder<double>(
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 1350),
+              tween: Tween(begin: 1.045, end: 1),
+              curve: Curves.easeOutCubic,
+              builder: (_, scale, child) =>
+                  Transform.scale(scale: scale, alignment: Alignment.centerRight, child: child),
+              child: RepaintBoundary(
+                child: NetImage(meta.background ?? widget.item.background, alignment: Alignment.center),
+              ),
+            ),
             // The artwork melts into the page: a wash of the page colour from
             // the left for the text, a fade at the bottom, and a dark band at
             // the top for the menu bar. The colour follows the page's tint.
@@ -1655,12 +1769,12 @@ class _BillboardState extends State<_Billboard> {
             ),
             Positioned(
               left: textLeft,
-              bottom: 56,
-              width: min(600, (size.width - textLeft) * 0.62),
+              bottom: size.width < 960 ? 82 : 44,
+              width: size.width < 960 ? min(560, size.width - textLeft - gutter) : min(575, size.width * 0.49),
               child: TweenAnimationBuilder<double>(
                 // Each new title's text settles in as its picture fades up.
                 tween: Tween(begin: 0, end: 1),
-                duration: const Duration(milliseconds: 700),
+                duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 560),
                 curve: Curves.easeOutCubic,
                 builder: (context, t, child) => Opacity(
                   opacity: t,
@@ -1672,7 +1786,7 @@ class _BillboardState extends State<_Billboard> {
                   children: [
                     if (meta.logo != null)
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 140, maxWidth: 460),
+                        constraints: BoxConstraints(maxHeight: size.height < 800 ? 100 : 134, maxWidth: 395),
                         child: LogoImage(
                           meta.logo!,
                           fallback: title,
@@ -1690,7 +1804,7 @@ class _BillboardState extends State<_Billboard> {
                       const SizedBox(height: 12),
                       Text(
                         meta.description!,
-                        maxLines: 3,
+                        maxLines: size.width < 720 || size.height < 760 ? 2 : 3,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyLarge?.copyWith(
                           color: Colors.white.withValues(alpha: 0.86),
@@ -1717,11 +1831,12 @@ class _BillboardState extends State<_Billboard> {
                           label: 'Details',
                           onPressed: () => openDetails(context, meta),
                         ),
-                        _GlassButton(
-                          icon: Icons.groups_rounded,
-                          label: 'Watch together',
-                          onPressed: () => showWatchTogetherSheet(context),
-                        ),
+                        if (size.width >= 960)
+                          _GlassButton(
+                            icon: Icons.groups_rounded,
+                            label: 'Watch together',
+                            onPressed: () => showWatchTogetherSheet(context),
+                          ),
                       ],
                     ),
                   ],
@@ -1851,7 +1966,11 @@ class _ShelfState extends State<_Shelf> {
   void _page(int dir) {
     final p = _scroll.position;
     final to = (p.pixels + dir * p.viewportDimension * 0.85).clamp(0.0, p.maxScrollExtent);
-    unawaited(_scroll.animateTo(to, duration: const Duration(milliseconds: 450), curve: Curves.easeOutCubic));
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scroll.jumpTo(to);
+    } else {
+      unawaited(_scroll.animateTo(to, duration: const Duration(milliseconds: 420), curve: Curves.easeOutCubic));
+    }
   }
 
   @override
@@ -1868,7 +1987,7 @@ class _ShelfState extends State<_Shelf> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(left, 30, gutter, 4),
+            padding: EdgeInsets.fromLTRB(left, 14, gutter, 0),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -1876,7 +1995,11 @@ class _ShelfState extends State<_Shelf> {
                   child: Text(
                     widget.title,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(fontSize: 20, fontWeight: FontWeight.w700),
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontSize: 22,
+                      letterSpacing: -0.45,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
                 if (widget.onSeeAll != null) ...[

@@ -30,7 +30,7 @@ class HoverZoom extends StatefulWidget {
     required this.builder,
     required this.onTap,
     this.tooltip,
-    this.scale = 1.06,
+    this.scale = 1.035,
     this.onDwell,
   });
 
@@ -48,12 +48,23 @@ class HoverZoom extends StatefulWidget {
 
 class _HoverZoomState extends State<HoverZoom> {
   bool _hover = false;
+  bool _focus = false;
+  bool _pressed = false;
   Timer? _dwell;
 
-  void _set(bool h) {
-    setState(() => _hover = h);
+  bool get _active => _hover || _focus;
+
+  void _update({bool? hover, bool? focus}) {
+    final wasActive = _active;
+    setState(() {
+      _hover = hover ?? _hover;
+      _focus = focus ?? _focus;
+    });
+    if (wasActive == _active) return;
     _dwell?.cancel();
-    if (h && widget.onDwell != null) _dwell = Timer(const Duration(milliseconds: 350), widget.onDwell!);
+    if (_active && widget.onDwell != null) {
+      _dwell = Timer(const Duration(milliseconds: 350), () => widget.onDwell?.call());
+    }
   }
 
   @override
@@ -64,23 +75,216 @@ class _HoverZoomState extends State<HoverZoom> {
 
   @override
   Widget build(BuildContext context) {
+    final still = MediaQuery.disableAnimationsOf(context);
+    final scale = _pressed ? 0.98 : (_active ? widget.scale : 1.0);
     Widget child = InkWell(
       onTap: widget.onTap,
-      onHover: _set,
-      onFocusChange: _set,
-      borderRadius: BorderRadius.circular(8),
-      hoverColor: Colors.transparent,
-      splashColor: Colors.white10,
+      onHover: (value) => _update(hover: value),
+      onFocusChange: (value) => _update(focus: value),
+      onHighlightChanged: (value) => setState(() => _pressed = value),
+      borderRadius: _corners,
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
       child: AnimatedScale(
-        scale: _hover ? widget.scale : 1,
-        duration: const Duration(milliseconds: 180),
+        scale: still ? 1 : scale,
+        duration: still ? Duration.zero : Duration(milliseconds: _pressed ? 85 : 210),
         curve: Curves.easeOutCubic,
-        child: widget.builder(context, _hover),
+        child: widget.builder(context, _active || _pressed),
       ),
     );
     if (widget.tooltip != null) child = Tooltip(message: widget.tooltip!, child: child);
     return child;
   }
+}
+
+const _corners = BorderRadius.all(Radius.circular(10));
+
+/// The image drifts a little farther than the frame. Badges, captions and
+/// progress stay anchored, and keyboard users get the same highlight.
+class _Artwork extends StatelessWidget {
+  const _Artwork({required this.meta, required this.active, this.wide = false, this.progress, this.badge, this.footer});
+
+  final StremioMeta meta;
+  final bool active;
+  final bool wide;
+  final double? progress;
+  final Widget? badge;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final still = MediaQuery.disableAnimationsOf(context);
+    final duration = still ? Duration.zero : const Duration(milliseconds: 200);
+    final url = wide ? meta.background ?? meta.poster : meta.poster;
+    return AspectRatio(
+      aspectRatio: wide ? 16 / 9 : posterAspect,
+      child: AnimatedContainer(
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        decoration: BoxDecoration(
+          borderRadius: _corners,
+          boxShadow: active ? const [BoxShadow(color: Colors.black54, blurRadius: 16, offset: Offset(0, 6))] : null,
+        ),
+        foregroundDecoration: BoxDecoration(
+          borderRadius: _corners,
+          border: Border.all(color: active ? theme.colorScheme.primary : Colors.white12, width: active ? 2 : 1),
+        ),
+        child: ClipRRect(
+          borderRadius: _corners,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedScale(
+                scale: active && !still ? 1.045 : 1,
+                duration: still ? Duration.zero : const Duration(milliseconds: 400),
+                curve: Curves.easeOutCubic,
+                child: NetImage(
+                  url,
+                  alignment: wide ? Alignment.topCenter : Alignment.center,
+                  fallback: CustomPaint(
+                    painter: _Horizon(meta.id),
+                    child: wide
+                        ? null
+                        : Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              child: Text(
+                                meta.name,
+                                textAlign: TextAlign.center,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleLarge?.copyWith(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                  height: 1.08,
+                                  shadows: const [Shadow(color: Colors.black87, blurRadius: 10)],
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+              if (wide)
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: [0.4, 1],
+                      colors: [Colors.transparent, Colors.black87],
+                    ),
+                  ),
+                ),
+              if (badge != null) Positioned(left: 6, top: 6, child: badge!),
+              if (footer != null) Positioned(left: 6, right: 6, bottom: 6, child: footer!),
+              if (wide)
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 14,
+                  child: Text(
+                    meta.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(color: Colors.white),
+                  ),
+                ),
+              if (footer == null)
+                Align(
+                  alignment: wide ? Alignment.center : const Alignment(0.82, 0.87),
+                  child: AnimatedOpacity(
+                    opacity: active ? 1 : 0,
+                    duration: duration,
+                    child: AnimatedSlide(
+                      offset: active ? Offset.zero : const Offset(0, 0.18),
+                      curve: Curves.easeOutCubic,
+                      duration: duration,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.black54,
+                          border: Border.all(color: Colors.white54),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Icon(
+                            wide ? Icons.play_arrow_rounded : Icons.arrow_outward_rounded,
+                            size: wide ? 30 : 17,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (progress != null)
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 4,
+                    backgroundColor: Colors.white24,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A small, local illustration for missing or unavailable artwork. Pick
+/// the dusk sky and ridge direction by title so a shelf keeps its identity.
+class _Horizon extends CustomPainter {
+  _Horizon(String id) : seed = id.codeUnits.fold<int>(0, (sum, unit) => sum * 31 + unit);
+
+  final int seed;
+  static const _skies = [Color(0xff946bb7), Color(0xff438698), Color(0xffc37456), Color(0xff5269b8), Color(0xffab577e)];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sky = _skies[seed % _skies.length];
+    final w = size.width, h = size.height;
+    const ink = Color(0xff101326);
+    final brush = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color.lerp(ink, sky, 0.28)!, sky, ink],
+        stops: const [0, 0.39, 0.78],
+      ).createShader(Offset.zero & size);
+    canvas.save();
+    canvas.drawRect(Offset.zero & size, brush);
+    brush.shader = null;
+    if (seed.isOdd) {
+      canvas.translate(w, 0);
+      canvas.scale(-1, 1);
+    }
+    brush.color = const Color(0xbaffedd6);
+    canvas.drawCircle(Offset(w * 0.69, h * 0.29), size.shortestSide * 0.105, brush);
+    for (var i = 0; i < 3; i++) {
+      final y = (0.35 + i * 0.16) * h;
+      brush.color = Color.lerp(ink, sky, 0.38 - 0.17 * i)!;
+      final ridge = Path()
+        ..moveTo(0, y)
+        ..lineTo(0.18 * w, y - 0.07 * h)
+        ..lineTo(0.63 * w, y + 0.09 * h)
+        ..lineTo(w, y + 0.02 * h)
+        ..lineTo(w, h)
+        ..lineTo(0, h)
+        ..close();
+      canvas.drawPath(ridge, brush);
+      canvas.translate(w, 0);
+      canvas.scale(-1, 1);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_Horizon oldDelegate) => oldDelegate.seed != seed;
 }
 
 /// A title's poster; opens the details. [caption] adds the name and year
@@ -119,58 +323,20 @@ class PosterCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final art = HoverZoom(
+      key: ValueKey(meta.id),
       tooltip: caption ? null : meta.name,
       onTap: onTap ?? () => openDetails(context, meta),
       onDwell: () => prefetchTracks(context, meta),
-      builder: (context, hovered) => AspectRatio(
-        aspectRatio: posterAspect,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            boxShadow: hovered
-                ? const [BoxShadow(color: Colors.black, blurRadius: 18, offset: Offset(0, 8))]
-                : const [],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                NetImage(
-                  meta.poster,
-                  fallback: Container(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.all(10),
-                    child: Text(meta.name, textAlign: TextAlign.center, style: theme.textTheme.titleSmall),
-                  ),
-                ),
-                if (badge != null) Positioned(left: 6, top: 6, child: badge!),
-                if (footer != null) Positioned(left: 6, right: 6, bottom: 6, child: footer!),
-                if (progress != null)
-                  Align(
-                    alignment: Alignment.bottomCenter,
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      minHeight: 4,
-                      backgroundColor: Colors.white24,
-                      color: theme.colorScheme.primary,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      builder: (_, active) => _Artwork(meta: meta, active: active, badge: badge, footer: footer, progress: progress),
     );
     return SizedBox(
       width: width ?? posterWidthOf(context),
       child: caption
           ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                art,
+                Flexible(child: art),
                 const SizedBox(height: 8),
                 Text(meta.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
                 if (meta.year != null)
@@ -201,67 +367,14 @@ class LandscapeCard extends StatelessWidget {
     return SizedBox(
       width: width,
       child: HoverZoom(
+        key: ValueKey(meta.id),
         onTap: onTap ?? () => openDetails(context, meta),
         builder: (context, hovered) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    NetImage(meta.background ?? meta.poster, alignment: Alignment.topCenter),
-                    const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          stops: [0.4, 1],
-                          colors: [Colors.transparent, Colors.black87],
-                        ),
-                      ),
-                    ),
-                    Center(
-                      child: AnimatedOpacity(
-                        opacity: hovered ? 1 : 0,
-                        duration: const Duration(milliseconds: 150),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Colors.black45,
-                            border: Border.all(color: Colors.white, width: 2),
-                          ),
-                          padding: const EdgeInsets.all(6),
-                          child: const Icon(Icons.play_arrow_rounded, size: 32, color: Colors.white),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: 12,
-                      child: Text(
-                        meta.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(color: Colors.white),
-                      ),
-                    ),
-                    if (progress != null)
-                      Align(
-                        alignment: Alignment.bottomCenter,
-                        child: LinearProgressIndicator(
-                          value: progress,
-                          minHeight: 4,
-                          backgroundColor: Colors.white24,
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
+            Flexible(
+              child: _Artwork(meta: meta, wide: true, active: hovered, progress: progress),
             ),
             if (subtitle != null)
               Padding(

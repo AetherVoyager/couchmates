@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:couchmates/app.dart';
 import 'package:couchmates_core/couchmates_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -118,6 +119,22 @@ void main() {
     expect(find.text('Shows · Recently Added'), findsOneWidget);
     expect(find.text('Inception'), findsWidgets);
     expect(find.text('Breaking Bad'), findsWidgets);
+
+    // Resize a signed-in window across the navigation breakpoint.
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpAndSettle();
+    expect(find.text('Ctrl K'), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Search any movie or show'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Movies · Recently Added'), findsOneWidget);
   });
 
   testWidgets('a wrong password shows the Hub message', (tester) async {

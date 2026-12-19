@@ -524,6 +524,14 @@ bool MpvPlayer::InitRenderContextForSurface(EGLDisplay display, EGLConfig config
   const GLubyte* gl_version = glGetString(GL_VERSION);
   const GLubyte* gl_renderer = glGetString(GL_RENDERER);
   const bool software_renderer = IsSoftwareGlRenderer(reinterpret_cast<const char*>(gl_renderer));
+  // On llvmpipe the default GPU filters can leave the video plane black
+  // while audio advances. Select mpv's lighter profile before creating the
+  // render context. Keep the normal quality settings on hardware GL.
+  if (software_renderer) {
+    const char* args[] = {"apply-profile", "fast", nullptr};
+    const int status = mpv_command(mpv_, args);
+    if (status < 0) g_warning("MPV: cannot apply fast profile: %s", mpv_error_string(status));
+  }
   g_message(
       "MPV video plane: GL_VERSION='%s' GL_RENDERER='%s' dispatch_compute=%s image_load_store=%s",
       gl_version ? reinterpret_cast<const char*>(gl_version) : "(null)",

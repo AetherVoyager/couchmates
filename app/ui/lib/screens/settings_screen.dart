@@ -126,12 +126,13 @@ class _GeneralSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Column(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _UpdatesTile(),
-        SwitchSetting(setting: Settings.checkUpdates, title: 'Check for updates when Couchmates starts'),
-        Padding(
+        const _UpdatesTile(),
+        if (Updater.platform != null)
+          const SwitchSetting(setting: Settings.checkUpdates, title: 'Check for updates when Couchmates starts'),
+        const Padding(
           padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
           child: Text('Your name, devices, password and sign-out are in Profile (your picture, top right).'),
         ),
