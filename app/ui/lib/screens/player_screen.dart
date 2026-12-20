@@ -8,7 +8,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../media/chapter_marker_classifier.dart';
 import '../media/intro_chapter.dart';
+import '../theme.dart';
+import '../widgets/player_menu.dart';
+import '../widgets/player_timeline.dart';
+import '../widgets/player_toolbar.dart';
 import '../mpv/mpv.dart' as mpv;
 import '../services/media_session.dart';
 import '../utils/track_label_builder.dart';
@@ -19,6 +24,7 @@ import '../watch_together/watch_together_sheet.dart';
 import '../widgets/voice_button.dart';
 import 'delay_panel.dart';
 import 'media_info_panel.dart';
+import 'playback_settings.dart';
 import 'settings/setting_tiles.dart' show languageName;
 import 'stream_options.dart';
 import 'subtitle_search_panel.dart';
@@ -59,7 +65,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// The intro chapter, found once per file, that the Skip intro button jumps past.
   IntroSpan? _intro;
-  bool _introChecked = false;
+  bool _chaptersChecked = false;
 
   /// The chosen volume (0 to 100), kept while muted so unmuting returns to it.
   double _volume = 100;
@@ -102,7 +108,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _controlsVisible = true;
   Timer? _hideTimer;
   bool _fullscreen = false;
-  double? _dragging;
+  bool _dragging = false;
+  List<PlayerChapter> _chapters = const [];
   bool _showInfo = false;
 
   /// This person's own subtitle and audio delay, and whether their panel is open.
@@ -147,9 +154,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final s = _player.streams;
     _subs.addAll([
       s.position.listen((v) => setState(() => _position = v)),
+      s.rate.listen((_) => _reportMedia()),
+      s.buffer.listen((_) {
+        if (_controlsVisible && !_playing) setState(() {});
+      }),
       s.duration.listen((v) {
         setState(() => _duration = v);
         _media.setDuration(v);
+        if (_started) unawaited(_loadChapters());
         _maybeResume();
         _syncRoom();
       }),
@@ -172,7 +184,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       s.playbackRestart.listen((_) {
         if (!_started) setState(() => _started = true);
         unawaited(_readFormat());
-        unawaited(_findIntro());
+        unawaited(_loadChapters());
       }),
       s.tracks.listen((v) {
         setState(() => _tracks = v);
@@ -219,11 +231,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _format = next;
   }
 
-  Future<void> _findIntro() async {
-    if (_introChecked || _duration <= Duration.zero) return;
-    _introChecked = true;
+  Future<void> _loadChapters() async {
+    if (_chaptersChecked || _duration <= Duration.zero) return;
+    _chaptersChecked = true;
     try {
-      final intro = await findIntro(_player, _duration);
+      final chapters = await readChapters(_player);
+      if (!mounted || chapters.isEmpty) return;
+      setState(() => _chapters = chapters);
+      final intro = pickIntro(
+        await ChapterMarkerClassifier.bundled,
+        starts: [for (final c in chapters) c.start.inMilliseconds],
+        titles: [for (final c in chapters) c.title.isEmpty ? null : c.title],
+        duration: _duration,
+      );
       if (mounted && intro != null) setState(() => _intro = intro);
     } catch (_) {
       // No chapters to read: no button.
@@ -234,7 +254,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// seconds, and (in a party) only to whoever may move the room.
   bool _showSkipIntro(WatchRoom? room) {
     final intro = _intro;
-    if (intro == null || _dragging != null) return false;
+    if (intro == null || _dragging) return false;
     if (room != null && room.inRoom && !room.canControl) return false;
     return _position >= intro.start && _position < intro.end - const Duration(seconds: 2);
   }
@@ -402,6 +422,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
       setState(() {});
     }
     if (room == null || !room.inRoom || _attachedTo != null || _duration <= Duration.zero) return;
+    if (_player.state.rate != 1 && (room.isHost || room.choice?.url == _p.url)) {
+      unawaited(_player.setRate(1));
+    }
     if (room.isHost) {
       final shared = room.state.choice?.ref.url == _p.url;
       if (!shared) room.share(_p, durationMs: _duration.inMilliseconds, positionMs: _position.inMilliseconds);
@@ -474,7 +497,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final at = Duration(milliseconds: saved.positionMs);
     unawaited(_player.seek(at));
     if (!mounted) return;
-    toasts.show('Resumed at ${_fmt(at)}', action: 'Start over', onAction: () => _seekTo(Duration.zero), tag: 'player');
+    toasts.show(
+      'Resumed at ${playbackTime(at)}',
+      action: 'Start over',
+      onAction: () => _seekTo(Duration.zero),
+      tag: 'player',
+    );
   }
 
   Future<void> _saveProgress() async {
@@ -773,7 +801,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void _scheduleHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(Duration(seconds: _settings.get(Settings.hideAfter)), () {
-      if (mounted && _playing && _dragging == null) setState(() => _controlsVisible = false);
+      if (mounted && _playing && !_dragging) setState(() => _controlsVisible = false);
     });
   }
 
@@ -892,7 +920,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     AnimatedPositioned(
                       duration: const Duration(milliseconds: 200),
                       right: 24,
-                      bottom: _controlsVisible ? 128 : 32,
+                      bottom: _controlsVisible ? (MediaQuery.sizeOf(context).width < 760 ? 168 : 128) : 32,
                       child: FilledButton.icon(
                         onPressed: _skipIntro,
                         icon: const Icon(Icons.fast_forward_rounded),
@@ -934,9 +962,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Widget _controls(BuildContext context, WatchTogether watch) {
     final room = watch.room;
-    final shade = Colors.black.withValues(alpha: 0.6);
-    final position = _dragging != null ? Duration(milliseconds: _dragging!.round()) : _position;
-    final max = _duration.inMilliseconds.toDouble();
+    final video = _p.video;
+    final detail = video == null ? _p.meta.year?.toString() : _p.title.replaceFirst('${_p.meta.name} · ', '');
+    final compact = MediaQuery.sizeOf(context).width < 760;
+    final current = _chapters.lastIndexWhere((c) => c.start <= _position);
+    final previous = _chapters.lastIndexWhere((c) => c.start < _position - const Duration(seconds: 3));
+    final next = current + 1;
+    final remaining = _duration - _position;
+    final rate = _player.state.rate;
+    final finish = _playing && remaining > Duration.zero && rate > 0
+        ? DateTime.now().add(remaining * (1 / rate))
+        : null;
+    const shade = Color(0xDA000000);
     return Column(
       children: [
         Container(
@@ -944,33 +981,63 @@ class _PlayerScreenState extends State<PlayerScreen> {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [shade, Colors.transparent],
+              colors: [shade, Colors.black54, Colors.transparent],
+              stops: [0, 0.55, 1],
             ),
           ),
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
           child: SafeArea(
             bottom: false,
             child: Row(
               children: [
                 IconButton(
                   tooltip: 'Back',
-                  icon: const Icon(Icons.arrow_back, color: Colors.white),
+                  icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
                   onPressed: () => Navigator.of(context).maybePop(),
                 ),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: Text(
-                    _p.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _p.meta.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontFamily: displayFont,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (detail != null && detail.isNotEmpty)
+                        Text(
+                          detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white70, fontSize: 14),
+                        ),
+                    ],
                   ),
                 ),
                 if (room?.inRoom == true) ...[
-                  Chip(
-                    avatar: const Icon(Icons.groups_rounded, size: 18),
-                    label: Text('${room!.people.length} · ${room.code ?? ''}'),
-                  ),
+                  if (!compact)
+                    Container(
+                      decoration: BoxDecoration(color: Colors.white12, borderRadius: BorderRadius.circular(24)),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.groups_rounded, size: 20, color: Colors.white),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${room!.people.length} · ${room.code ?? ''}',
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ],
+                      ),
+                    ),
                   const SizedBox(width: 4),
                   const VoiceButton(),
                 ],
@@ -989,34 +1056,36 @@ class _PlayerScreenState extends State<PlayerScreen> {
             gradient: LinearGradient(
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
-              colors: [shade, Colors.transparent],
+              colors: [shade, Colors.black54, Colors.transparent],
+              stops: [0, 0.55, 1],
             ),
           ),
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+          padding: const EdgeInsets.fromLTRB(24, 32, 24, 12),
           child: SafeArea(
             top: false,
             child: Column(
               children: [
-                Row(
-                  children: [
-                    Text(_fmt(position), style: const TextStyle(color: Colors.white)),
-                    Expanded(
-                      child: Slider(
-                        value: max <= 0 ? 0 : position.inMilliseconds.clamp(0, max).toDouble(),
-                        max: max <= 0 ? 1 : max,
-                        onChangeStart: (v) => setState(() => _dragging = v),
-                        onChanged: (v) => setState(() => _dragging = v),
-                        onChangeEnd: (v) {
-                          setState(() => _dragging = null);
-                          _seekTo(Duration(milliseconds: v.round()));
-                        },
-                      ),
-                    ),
-                    Text(_fmt(_duration), style: const TextStyle(color: Colors.white)),
-                  ],
+                PlayerTimeline(
+                  position: _position,
+                  duration: _duration,
+                  buffer: _player.state.buffer,
+                  chapters: _chapters,
+                  onScrub: (active) {
+                    setState(() => _dragging = active);
+                    if (!active) _scheduleHide();
+                  },
+                  onSeek: _seekTo,
                 ),
-                Row(
-                  children: [
+                PlayerToolbar(
+                  finish: finish,
+                  volume: _volumeControl(),
+                  transport: [
+                    if (_chapters.isNotEmpty)
+                      IconButton(
+                        tooltip: previous < 0 ? 'Previous chapter' : chapterLabel(_chapters, previous),
+                        icon: const Icon(Icons.fast_rewind_rounded),
+                        onPressed: previous < 0 ? null : () => _seekTo(_chapters[previous].start),
+                      ),
                     IconButton(
                       tooltip: 'Back ${_settings.get(Settings.seekBack)} seconds',
                       icon: Icon(_backIcon(_settings.get(Settings.seekBack)), color: Colors.white),
@@ -1024,8 +1093,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     ),
                     IconButton(
                       tooltip: _playing ? 'Pause' : 'Play',
-                      iconSize: 40,
-                      icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white),
+                      iconSize: 34,
+                      style: IconButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                      icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
                       onPressed: _togglePlay,
                     ),
                     IconButton(
@@ -1033,17 +1103,35 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       icon: Icon(_forwardIcon(_settings.get(Settings.seekForward)), color: Colors.white),
                       onPressed: () => _seekBy(_settings.get(Settings.seekForward)),
                     ),
-                    if (_nextEpisode != null)
+                    if (_chapters.isNotEmpty)
+                      IconButton(
+                        tooltip: next >= _chapters.length ? 'Next chapter' : chapterLabel(_chapters, next),
+                        icon: const Icon(Icons.fast_forward_rounded),
+                        onPressed: next >= _chapters.length ? null : () => _seekTo(_chapters[next].start),
+                      ),
+                    if (_nextEpisode != null && _canPlayNext)
                       IconButton(
                         tooltip: 'Next episode',
                         icon: const Icon(Icons.skip_next_rounded, color: Colors.white),
                         onPressed: () => _playNext(_nextEpisode!),
                       ),
-                    const SizedBox(width: 4),
-                    _volumeControl(),
-                    const Spacer(),
+                  ],
+                  tools: [
+                    if (_chapters.isNotEmpty)
+                      _trackMenu(
+                        icon: Icons.format_list_numbered_rounded,
+                        tooltip: 'Chapters',
+                        items: [
+                          for (final (i, chapter) in _chapters.indexed)
+                            (
+                              label: '${playbackTime(chapter.start)}   ${chapterLabel(_chapters, i)}',
+                              selected: i == current,
+                              onTap: () async => _seekTo(chapter.start),
+                            ),
+                        ],
+                      ),
                     _trackMenu(
-                      icon: Icons.audiotrack_outlined,
+                      icon: Icons.graphic_eq_rounded,
                       tooltip: 'Audio',
                       items: [
                         for (final (i, t) in _tracks.audio.indexed)
@@ -1061,8 +1149,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         (label: 'Audio delay…', selected: false, onTap: () async => _openDelays()),
                       ],
                     ),
+                    const SizedBox(height: 20, child: VerticalDivider(width: 8, color: Colors.white38)),
                     _trackMenu(
-                      icon: Icons.subtitles_outlined,
+                      icon: _selection.subtitle == null || _selection.subtitle?.id == 'no'
+                          ? Icons.closed_caption_outlined
+                          : Icons.closed_caption_rounded,
                       tooltip: 'Subtitles',
                       items: [
                         (
@@ -1094,12 +1185,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       ],
                     ),
                     IconButton(
-                      tooltip: 'Media info',
-                      icon: Icon(_showInfo ? Icons.info : Icons.info_outline, color: Colors.white),
-                      onPressed: () => setState(() {
-                        _showInfo = !_showInfo;
-                        if (_showInfo) _showDelays = false;
-                      }),
+                      tooltip: 'Playback settings',
+                      icon: const Icon(Icons.settings_rounded),
+                      onPressed: _playbackSettings,
                     ),
                     IconButton(
                       tooltip: _fullscreen ? 'Exit full screen' : 'Full screen',
@@ -1116,8 +1204,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
-  /// Mute button and slider. The slider shows the chosen level even while
-  /// muted (dimmed), so unmuting returns to it.
+  /// Keep mute available even when the window is too narrow for a slider.
   Widget _volumeControl() {
     final level = _muted ? 0.0 : _volume;
     return Row(
@@ -1128,33 +1215,30 @@ class _PlayerScreenState extends State<PlayerScreen> {
           icon: Icon(_volumeIcon, color: Colors.white),
           onPressed: () => _toggleMute(toast: false),
         ),
-        SizedBox(
-          width: 120,
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 3,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-              inactiveTrackColor: Colors.white24,
-            ),
-            child: Slider(
-              value: level,
-              max: 100,
-              label: '${level.round()}%',
-              semanticFormatterCallback: (v) => 'Volume ${v.round()}%',
-              onChangeStart: (_) => _hideTimer?.cancel(),
-              onChanged: (v) => _setVolume(v, toast: false),
-              onChangeEnd: (_) => _scheduleHide(),
+        if (MediaQuery.sizeOf(context).width >= 480)
+          SizedBox(
+            width: 108,
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                activeTrackColor: Colors.white,
+                thumbColor: Colors.white,
+                trackShape: const RoundedRectSliderTrackShape(),
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                inactiveTrackColor: Colors.white24,
+              ),
+              child: Slider(
+                value: level,
+                max: 100,
+                label: '${level.round()}%',
+                semanticFormatterCallback: (v) => 'Volume ${v.round()}%',
+                onChangeStart: (_) => _hideTimer?.cancel(),
+                onChanged: (v) => _setVolume(v, toast: false),
+                onChangeEnd: (_) => _scheduleHide(),
+              ),
             ),
           ),
-        ),
-        SizedBox(
-          width: 40,
-          child: Text(
-            '${level.round()}%',
-            style: const TextStyle(color: Colors.white70, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]),
-          ),
-        ),
       ],
     );
   }
@@ -1171,21 +1255,72 @@ class _PlayerScreenState extends State<PlayerScreen> {
     required String tooltip,
     required List<({String label, bool selected, Future<void> Function() onTap})> items,
   }) {
-    return PopupMenuButton<int>(
+    return IconButton(
       tooltip: tooltip,
-      enabled: items.isNotEmpty,
-      icon: Icon(icon, color: Colors.white),
-      onOpened: _hideTimer?.cancel,
-      onCanceled: _scheduleHide,
-      onSelected: (i) {
-        unawaited(items[i].onTap());
-        _scheduleHide();
+      icon: Icon(icon),
+      onPressed: () async {
+        _hideTimer?.cancel();
+        final picked = await showDialog<int>(
+          context: context,
+          builder: (context) => PlayerMenu(
+            title: tooltip,
+            rows: [
+              for (final (i, item) in items.indexed)
+                ListTile(
+                  title: Text(item.label),
+                  selected: item.selected,
+                  selectedTileColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
+                  trailing: item.selected ? const Icon(Icons.check_rounded) : null,
+                  onTap: () => Navigator.pop(context, i),
+                ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        _bump();
+        if (picked != null) await items[picked].onTap();
       },
-      itemBuilder: (_) => [
-        for (final (i, item) in items.indexed)
-          CheckedPopupMenuItem(value: i, checked: item.selected, child: Text(item.label)),
-      ],
     );
+  }
+
+  Future<void> _playbackSettings() async {
+    _hideTimer?.cancel();
+    final action = await showDialog<PlaybackAction>(
+      context: context,
+      builder: (_) => StreamBuilder<double>(
+        stream: _player.streams.rate,
+        initialData: _player.state.rate,
+        builder: (_, snapshot) => PlaybackSettings(
+          rate: snapshot.requireData,
+          onRate: (speed) async {
+            if (_watch.room?.inRoom == true) return;
+            try {
+              await _player.setRate(speed);
+            } catch (_) {
+              if (mounted) _toast("Couldn't change playback speed.");
+            }
+          },
+          onSize: (size) async {
+            try {
+              await _player.setProperty('sub-scale', (size / 100).toStringAsFixed(2));
+              await _settings.set(Settings.subtitleSize, size);
+            } catch (_) {
+              if (mounted) _toast("Couldn't change subtitle size.");
+            }
+          },
+        ),
+      ),
+    );
+    if (!mounted) return;
+    _bump();
+    if (action == PlaybackAction.sync) _openDelays();
+    if (action == PlaybackAction.info) {
+      if (_subtitleSearch) _closeSubtitleSearch();
+      setState(() {
+        _showInfo = true;
+        _showDelays = false;
+      });
+    }
   }
 }
 
@@ -1202,13 +1337,6 @@ IconData _forwardIcon(int s) => switch (s) {
   30 => Icons.forward_30,
   _ => Icons.fast_forward_rounded,
 };
-
-String _fmt(Duration d) {
-  final h = d.inHours;
-  final m = d.inMinutes.remainder(60).toString().padLeft(h > 0 ? 2 : 1, '0');
-  final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-  return h > 0 ? '$h:$m:$s' : '$m:$s';
-}
 
 class _Bubble extends StatelessWidget {
   const _Bubble({required this.text, this.actions = const []});

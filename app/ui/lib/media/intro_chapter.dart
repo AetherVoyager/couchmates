@@ -4,33 +4,24 @@ import 'chapter_marker_classifier.dart';
 /// Where a file's intro runs.
 typedef IntroSpan = ({Duration start, Duration end});
 
-/// Reads the open file's chapters from mpv and returns the one the bundled classifier marks as the intro, or null
-/// when the file has no chapters or none looks like an intro.
-Future<IntroSpan?> findIntro(
-  mpv.Player player,
-  Duration duration, {
-  Future<ChapterMarkerClassifier>? classifier,
-}) async {
+typedef PlayerChapter = ({Duration start, String title});
+
+/// Share one pass over mpv's chapter list between the timeline and intro detection.
+Future<List<PlayerChapter>> readChapters(mpv.Player player) async {
   final count = int.tryParse(await player.getProperty('chapter-list/count') ?? '') ?? 0;
-  if (count == 0) return null;
-  final starts = <int>[];
-  final titles = <String?>[];
+  final chapters = <PlayerChapter>[];
   for (var i = 0; i < count; i++) {
     final seconds = double.tryParse(await player.getProperty('chapter-list/$i/time') ?? '');
-    if (seconds == null) return null;
-    starts.add((seconds * 1000).round());
+    if (seconds == null || !seconds.isFinite || seconds < 0) return const [];
+    final start = Duration(milliseconds: (seconds * 1000).round());
+    if (chapters.isNotEmpty && start < chapters.last.start) return const [];
     String? title;
     try {
       title = await player.getProperty('chapter-list/$i/title');
     } catch (_) {}
-    titles.add(title == null || title.isEmpty ? null : title);
+    chapters.add((start: start, title: title?.trim() ?? ''));
   }
-  return pickIntro(
-    await (classifier ?? ChapterMarkerClassifier.bundled),
-    starts: starts,
-    titles: titles,
-    duration: duration,
-  );
+  return chapters;
 }
 
 /// The intro among chapters starting at [starts] (ms), each running until the next one or the end of the file.
