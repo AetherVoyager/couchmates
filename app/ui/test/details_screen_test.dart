@@ -29,6 +29,35 @@ Widget details(StremioMeta item) => MultiProvider(
 );
 
 void main() {
+  test('episode artwork matches the external listing by season and episode, never by file or position', () {
+    const library = StremioMeta(
+      id: 'local',
+      type: 'series',
+      name: 'Show',
+      videos: [
+        StremioVideo(id: 'file-a', title: 'Pilot', season: 1, episode: 1, thumbnail: 'https://library/frame'),
+        StremioVideo(id: 'file-b', title: 'Second', season: 1, episode: 2),
+      ],
+    );
+    const catalog = StremioMeta(
+      id: 'tt0903747',
+      type: 'series',
+      name: 'Show',
+      videos: [
+        StremioVideo(id: 's', title: 'Special', season: 0, episode: 1, thumbnail: 'https://catalog/special'),
+        StremioVideo(id: 'a', title: 'First', season: 1, episode: 1, thumbnail: 'https://catalog/first'),
+        StremioVideo(id: 'b', title: 'Other', season: 2, episode: 1, thumbnail: 'https://catalog/other'),
+      ],
+    );
+    const lookup = TitleLookup(meta: library, inLibrary: true, full: catalog);
+    expect(episodeArtwork(lookup, 1), {
+      1: 'https://catalog/first',
+      2: 'https://episodes.metahub.space/tt0903747/1/2/w780.jpg',
+    });
+    expect(episodeArtwork(lookup, 0)[1], 'https://catalog/special');
+    expect(episodeArtwork(const TitleLookup(meta: library, inLibrary: true), 1), isEmpty);
+  });
+
   testWidgets('season and section selection survive switching between cast and episodes', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1280, 960);

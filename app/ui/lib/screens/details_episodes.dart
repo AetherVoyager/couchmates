@@ -1,8 +1,39 @@
 part of 'details_screen.dart';
 
+/// Keep the library's stream IDs for playback. Metadata providers can use
+/// different IDs and a different episode order, especially for specials.
+Map<int, String> episodeArtwork(TitleLookup lookup, int season) {
+  final meta = lookup.meta;
+  final full = lookup.full;
+  final imdb = RegExp(r'^tt[0-9]+$');
+  final id = [meta.id, ?full?.id].where(imdb.hasMatch).firstOrNull;
+  final art = <int, String>{};
+  // The external listing has already been matched to this series by TitleSearch.
+  if (full != null && (!imdb.hasMatch(full.id) || full.id == id)) {
+    for (final v in full.episodesOf(season)) {
+      final image = v.thumbnail;
+      if (v.episode != null && image != null && image.startsWith('https://')) {
+        art[v.episode!] = image;
+      }
+    }
+  }
+  // Cinemeta's episode endpoint redirects to the TMDB still. Never use
+  // the local video's frame when the catalog has no corresponding image.
+  if (id != null) {
+    for (final v in meta.episodesOf(season)) {
+      final number = v.episode;
+      if (number != null && number > 0) {
+        art[number] ??= 'https://episodes.metahub.space/$id/$season/$number/w780.jpg';
+      }
+    }
+  }
+  return art;
+}
+
 class _Episodes extends StatelessWidget {
   const _Episodes({
     required this.meta,
+    required this.artwork,
     required this.seasons,
     required this.season,
     required this.onPicked,
@@ -11,6 +42,7 @@ class _Episodes extends StatelessWidget {
   });
 
   final StremioMeta meta;
+  final Map<int, String> artwork;
   final List<int> seasons;
   final int season;
   final ValueChanged<int> onPicked;
@@ -70,6 +102,7 @@ class _Episodes extends StatelessWidget {
                                     key: ValueKey(episodes[i].id),
                                     meta: meta,
                                     video: episodes[i],
+                                    artwork: artwork[episodes[i].episode],
                                     playable: playable,
                                   )
                                 : const SizedBox.shrink(),
@@ -198,7 +231,14 @@ class _SeasonWatchedButton extends StatelessWidget {
 }
 
 class _EpisodeTile extends StatelessWidget {
-  const _EpisodeTile({super.key, required this.meta, required this.video, required this.playable});
+  final String? artwork;
+  const _EpisodeTile({
+    super.key,
+    required this.artwork,
+    required this.meta,
+    required this.video,
+    required this.playable,
+  });
 
   final StremioMeta meta;
   final StremioVideo video;
@@ -238,19 +278,22 @@ class _EpisodeTile extends StatelessWidget {
                     duration: duration,
                     curve: Curves.easeOutCubic,
                     child: NetImage(
-                      video.thumbnail ?? meta.background ?? meta.poster,
-                      fallback: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [accent.withValues(alpha: .25), Cinema.card],
+                      artwork,
+                      fallback: NetImage(
+                        meta.background ?? meta.poster,
+                        fallback: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [accent.withValues(alpha: .25), Cinema.card],
+                            ),
                           ),
-                        ),
-                        child: Center(
-                          child: Text(
-                            number ?? '',
-                            style: const TextStyle(fontSize: 64, fontWeight: FontWeight.w900, color: Colors.white24),
+                          child: Center(
+                            child: Text(
+                              number ?? '',
+                              style: const TextStyle(fontSize: 64, fontWeight: FontWeight.w900, color: Colors.white24),
+                            ),
                           ),
                         ),
                       ),

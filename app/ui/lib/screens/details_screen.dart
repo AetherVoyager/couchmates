@@ -297,6 +297,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
           ),
         if (active == 'Episodes' && season != null) ...[
           _Episodes(
+            artwork: episodeArtwork(lookup, season),
             meta: meta,
             seasons: seasons,
             season: season,
