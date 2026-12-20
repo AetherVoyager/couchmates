@@ -42,7 +42,7 @@ const _manifest = {
 };
 
 /// A Hub and a catalog with one movie and one show.
-http.Client fakeServers() => MockClient((request) async {
+http.Client fakeServers({bool featured = false}) => MockClient((request) async {
   final url = request.url.toString();
   const catalog = 'https://tg.example.com/stremio/abc123';
   if (url.startsWith(catalog)) {
@@ -50,12 +50,25 @@ http.Client fakeServers() => MockClient((request) async {
       '/manifest.json' => json(_manifest),
       '/catalog/movie/latest_movies.json' => json({
         'metas': [
-          {'id': 'tt1375666', 'type': 'movie', 'name': 'Inception', 'year': '2010', 'poster': ''},
+          {
+            'id': 'tt1375666',
+            'type': 'movie',
+            'name': 'Inception',
+            'year': '2010',
+            'poster': '',
+            if (featured) 'background': 'movie.jpg',
+          },
         ],
       }),
       '/catalog/series/latest_series.json' => json({
         'metas': [
-          {'id': 'tt0903747', 'type': 'series', 'name': 'Breaking Bad', 'year': '2008-2013'},
+          {
+            'id': 'tt0903747',
+            'type': 'series',
+            'name': 'Breaking Bad',
+            'year': '2008-2013',
+            if (featured) 'background': 'show.jpg',
+          },
         ],
       }),
       _ => http.Response('not found', 404),
@@ -118,6 +131,38 @@ void main() {
     expect(find.text('Shows · Recently Added'), findsOneWidget);
     expect(find.text('Inception'), findsWidgets);
     expect(find.text('Breaking Bad'), findsWidgets);
+  });
+
+  testWidgets('featured titles keep an opaque billboard throughout the fade', (tester) async {
+    final session = HubSession(
+      store: MemorySessionStore(),
+      deviceName: 'Test PC',
+      httpClient: () => fakeServers(featured: true),
+    );
+    await tester.runAsync(
+      () => session.signIn(address: 'hub.example.com', username: 'alice', password: 'correct horse'),
+    );
+    await tester.pumpWidget(
+      CouchmatesApp(
+        session: session,
+        settings: AppSettings(MemorySettingsStore()),
+        progress: ProgressStore(MemorySettingsStore()),
+        watchlist: Watchlist(MemorySettingsStore()),
+        chatConnector: noSocket,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.bySemanticsLabel('Featured title 2 of 2'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    const titles = [ValueKey('tt1375666'), ValueKey('tt0903747')];
+    final fades = find.byWidgetPredicate((widget) => widget is FadeTransition && titles.contains(widget.child?.key));
+    final opacity = tester.widgetList<FadeTransition>(fades).map((fade) => fade.opacity.value);
+    expect(opacity, [1.0, inExclusiveRange(0, 1)]);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(fades, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('a wrong password shows the Hub message', (tester) async {

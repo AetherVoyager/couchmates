@@ -40,9 +40,9 @@ bool _isWeb(String? url) => url != null && (url.startsWith('http://') || url.sta
 ImageProvider artProvider(String url) => CachedNetworkImageProvider(url, cacheManager: artCache);
 
 /// Fetches [url] into the caches ahead of time, such as the hero's next title.
-void precacheArt(BuildContext context, String? url) {
+Future<void> precacheArt(BuildContext context, String? url) async {
   if (!_isWeb(url)) return;
-  precacheImage(artProvider(url!), context, onError: (_, _) {});
+  await precacheImage(artProvider(url!), context, onError: (_, _) {});
 }
 
 /// A network image, cached on disk, with a soft pulsing [ArtSkeleton] while it
