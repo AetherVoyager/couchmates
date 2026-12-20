@@ -6,6 +6,8 @@ Watch together with voice chat. A **Hub** (a Rust Cloudflare Worker) sits in fro
 in Telegram-Stremio, and plays it with the mpv player from [Plezy](https://github.com/edde746/plezy), which it
 was forked from. Plex and Jellyfin support is gone.
 
+The experimental [Rust desktop port](docs/rust-port.md) lives in [app/rust](app/rust). The published Windows client still uses Flutter.
+
 ## Layout
 
 | Part | Folder | Language | What's in it |

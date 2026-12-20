@@ -1,0 +1,16 @@
+[package]
+name = "couchmates-desktop"
+version = "0.8.4-dev"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+couchmates-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+reqwest = { version = "0.13", default-features = false, features = ["json","rustls"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit","clipboard","default_fonts","glow","x11","wayland"] }
+image = { version = "0.25", default-features = false, features = ["jpeg","png","webp"] }
+libloading = "0.9"

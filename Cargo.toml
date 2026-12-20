@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "hub/core", "hub/ui", "hub/worker"]
+members = ["core", "hub/core", "hub/ui", "hub/worker", "app/rust"]
 
 [workspace.package]
 version = "0.1.0"
