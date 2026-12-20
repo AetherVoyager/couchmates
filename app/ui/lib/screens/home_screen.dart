@@ -1013,12 +1013,13 @@ class _Hero extends StatefulWidget {
 class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
   late final AnimationController _clock = AnimationController(vsync: this, duration: _heroDwell)
     ..addStatusListener((s) {
-      if (s == AnimationStatus.completed) _show(_index + 1);
+      if (s == AnimationStatus.completed) unawaited(_show(_index + 1));
     });
   int _index = 0;
+  int? _pending;
   bool _hover = false;
 
-  bool get _rotates => widget.items.length > 1 && !MediaQuery.disableAnimationsOf(context);
+  bool get _rotates => _pending == null && widget.items.length > 1 && !MediaQuery.disableAnimationsOf(context);
 
   @override
   void didChangeDependencies() {
@@ -1038,12 +1039,24 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
   void _prefetchNext() {
     if (widget.items.length < 2) return;
     final next = widget.items[(_index + 1) % widget.items.length];
-    precacheArt(context, next.background);
-    precacheArt(context, next.logo);
+    unawaited(precacheArt(context, next.background));
+    unawaited(precacheArt(context, next.logo));
   }
 
-  void _show(int i) {
-    setState(() => _index = i % widget.items.length);
+  Future<void> _show(int i) async {
+    final target = i % widget.items.length;
+    _pending = target;
+    _clock.stop();
+    if (target != _index) {
+      // A manual pick can skip past the prefetched title. Keep the current
+      // picture while loading, but don't stall rotation on a slow server.
+      final item = widget.items[target];
+      unawaited(precacheArt(context, item.logo));
+      await precacheArt(context, item.background).timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (!mounted || _pending != target) return;
+    }
+    _pending = null;
+    setState(() => _index = target);
     _prefetchNext();
     _clock.value = 0;
     if (_rotates && !_hover) unawaited(_clock.forward());
@@ -1076,7 +1089,9 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 900),
               switchInCurve: Curves.easeOut,
-              switchOutCurve: Curves.easeIn,
+              // Keep the old billboard opaque beneath the incoming fade so
+              // the page never shows through between pictures.
+              switchOutCurve: const Threshold(0),
               layoutBuilder: (current, previous) => Stack(fit: StackFit.expand, children: [...previous, ?current]),
               child: _Billboard(key: ValueKey(item.id), item: item, inset: widget.inset),
             ),
@@ -1220,7 +1235,7 @@ class _BillboardState extends State<_Billboard> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            NetImage(meta.background, alignment: Alignment.topCenter),
+            NetImage(widget.item.background, alignment: Alignment.topCenter),
             // A night wash from the left for the text, and a fade into the
             // page at the bottom.
             DecoratedBox(
