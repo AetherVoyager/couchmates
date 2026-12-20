@@ -36,3 +36,7 @@ python3 -m http.server 19486 --bind 127.0.0.1
 ```
 
 In the checkout run `cargo test -p couchmates-desktop --test playback -- --ignored`. This requires an audio output or a dummy device. On Windows place the DLL next to the test binary in target/debug/deps. Stop the server afterwards. The test covers real audio playback and a 404. It cannot verify the Windows video surface.
+
+## Verification • 20 December 2026
+
+The locked Linux debug build and formatting check passed. Six shared-core tests and seventeen desktop tests passed, including simulated Hub and catalog responses, password masking and cancellation. The separate loopback audio test passed with libmpv 0.40.0 and dummy audio. A Linux Xvfb smoke test opened the sign-in screen. A separate player harness opened a generated H.264 clip with software rendering, paused, sought, resumed and handled EOF and a missing file. No production account, Windows build of the Rust client, hardware video path or real two-person room was exercised.

@@ -132,12 +132,12 @@ impl Desktop {
     }
 
     fn login(&mut self, ui: &mut Ui) {
-        ui.add_space(48.);
+        ui.add_space(((ui.available_height() - 390.) * 0.42).max(0.));
         ui.vertical_centered(|ui| {
             ui.set_max_width(360.);
             ui.heading(RichText::new("Couchmates").size(34.).color(ACCENT));
             ui.label("Sign in to your Hub");
-            ui.add_space(18.);
+            ui.add_space(12.);
             ui.add_enabled_ui(self.task.is_none(), |ui| {
                 for (name, field, secret) in [
                     ("Hub address", &mut self.address, false),
@@ -145,11 +145,23 @@ impl Desktop {
                     ("Password", &mut self.password, true),
                 ] {
                     let label = ui.label(name);
-                    ui.add(egui::TextEdit::singleline(field).password(secret).desired_width(340.))
-                        .labelled_by(label.id);
+                    ui.add_sized(
+                        [340., 36.],
+                        egui::TextEdit::singleline(field).password(secret).hint_text(if name == "Hub address" {
+                            "https://hub.example.com"
+                        } else {
+                            ""
+                        }),
+                    )
+                    .labelled_by(label.id);
                 }
                 ui.add_space(10.);
-                if (ui.add_sized([340., 40.], egui::Button::new("Sign in")).clicked()
+                if (ui
+                    .add_sized(
+                        [340., 40.],
+                        egui::Button::new(RichText::new("Sign in").strong().color(BASE)).fill(ACCENT),
+                    )
+                    .clicked()
                     || (ui.is_enabled() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
                     && self.task.is_none()
                 {
@@ -256,8 +268,7 @@ impl Desktop {
                                     ui.painter().rect_stroke(rect, 6., (2., ACCENT), egui::StrokeKind::Inside);
                                 }
                             }
-                            response
-                                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &item.name));
+                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &item.name));
                             if ui.add(egui::Label::new(&item.name).truncate().sense(egui::Sense::click())).clicked()
                                 || response.clicked()
                             {
@@ -458,6 +469,10 @@ impl Desktop {
         self.receive(ui.ctx());
         egui::Frame::new().fill(BASE).inner_margin(18).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                ui.style_mut().text_styles.insert(style, egui::FontId::proportional(16.));
+            }
+            ui.visuals_mut().override_text_color = Some(Color32::from_rgb(224, 229, 239));
             ui.spacing_mut().item_spacing = vec2(12., 8.);
             ui.spacing_mut().button_padding = vec2(12., 8.);
             if self.session.is_some() {
@@ -471,7 +486,7 @@ impl Desktop {
                 ui.colored_label(Color32::LIGHT_RED, error);
             }
             if self.session.is_none() {
-                self.login(ui)
+                ScrollArea::vertical().show(ui, |ui| self.login(ui));
             } else {
                 ScrollArea::vertical()
                     .id_salt((
@@ -507,7 +522,8 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| app.render(ui));
+            let mut output = ctx.run_ui(input, |ui| app.render(ui));
+            output.textures_delta.clear();
             let text = output
                 .shapes
                 .iter()
