@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:couchmates/app.dart';
 import 'package:couchmates_core/couchmates_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -131,6 +132,22 @@ void main() {
     expect(find.text('Shows · Recently Added'), findsOneWidget);
     expect(find.text('Inception'), findsWidgets);
     expect(find.text('Breaking Bad'), findsWidgets);
+
+    // Resize a signed-in window across the navigation breakpoint.
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpAndSettle();
+    expect(find.text('Ctrl K'), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Search any movie or show'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Movies · Recently Added'), findsOneWidget);
   });
 
   testWidgets('featured titles keep an opaque billboard throughout the fade', (tester) async {
@@ -153,9 +170,9 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.bySemanticsLabel('Featured title 2 of 2'));
+    await tester.tap(find.byKey(const ValueKey('featured-pick-1')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump(const Duration(milliseconds: 260));
     const titles = [ValueKey('tt1375666'), ValueKey('tt0903747')];
     final fades = find.byWidgetPredicate((widget) => widget is FadeTransition && titles.contains(widget.child?.key));
     final opacity = tester.widgetList<FadeTransition>(fades).map((fade) => fade.opacity.value);

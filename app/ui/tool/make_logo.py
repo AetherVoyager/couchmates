@@ -2,11 +2,13 @@
 
     python tool/make_logo.py          # from app/ui
 
-The logo: a white couch on an indigo-to-violet tile, with a play button on
-the backrest. Drawn at 4x and scaled down, so edges stay smooth.
-Writes assets/couchmates.png (in-app), assets/couchmates_foreground.png
-(Android adaptive foreground), windows/runner/resources/app_icon.ico and
-the Android launcher PNGs.
+The logo ("couch cradle", chosen 2026-12-19): a flat sofa seen from the front,
+holding a play button, in the periwinkle accent on an indigo-black tile. One
+colour, no gradient. The same shapes live in lib/widgets/couch_mark.dart and
+hub/ui/src/layout.rs; change all three together.
+Drawn at 4x and scaled down, so edges stay smooth. Writes assets/couchmates.png
+(in-app), assets/couchmates_foreground.png (Android adaptive foreground),
+windows/runner/resources/app_icon.ico and the Android launcher PNGs.
 """
 
 from pathlib import Path
@@ -14,62 +16,42 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
-S = 4096  # drawing canvas; everything below is in 1024 units times K
-K = S / 1024
+S = 4096  # drawing canvas
+TILE = (20, 18, 42)
+MARK = (124, 156, 255)
 
-TOP, BOTTOM = (108, 123, 255), (142, 77, 255)
-COUCH = (255, 255, 255)
-PLAY = (122, 100, 255)
-
-
-def box(x0, y0, x1, y1):
-    return [x0 * K, y0 * K, x1 * K, y1 * K]
-
-
-def gradient(size):
-    g = Image.new("RGB", (1, 256))
-    for y in range(256):
-        t = y / 255
-        g.putpixel((0, y), tuple(round(a + (b - a) * t) for a, b in zip(TOP, BOTTOM)))
-    return g.resize((size, size), Image.BICUBIC)
+# The mark on a 100-unit square: (x0, y0, x1, y1, radius) boxes and the play triangle.
+BOXES = [
+    (8, 34, 22, 74, 3),  # left arm
+    (78, 34, 92, 74, 3),  # right arm
+    (8, 60, 92, 74, 3),  # seat
+    (15, 70, 23, 82, 1),  # legs
+    (77, 70, 85, 82, 1),
+]
+PLAY = [(40, 20), (40, 50), (66, 35)]
 
 
-def couch(draw, dx=0.0, dy=0.0, scale=1.0):
-    """The couch and its play button, centred on the 1024 tile."""
-
-    def b(x0, y0, x1, y1):
-        c = 512
-        return box(c + (x0 - c) * scale + dx, c + (y0 - c) * scale + dy, c + (x1 - c) * scale + dx, c + (y1 - c) * scale + dy)
-
-    r = lambda v: v * K * scale  # noqa: E731
-    draw.rounded_rectangle(b(262, 330, 762, 610), radius=r(78), fill=COUCH)  # backrest
-    draw.rounded_rectangle(b(214, 560, 810, 712), radius=r(56), fill=COUCH)  # seat
-    draw.rounded_rectangle(b(150, 470, 300, 742), radius=r(70), fill=COUCH)  # left arm
-    draw.rounded_rectangle(b(724, 470, 874, 742), radius=r(70), fill=COUCH)  # right arm
-    draw.rounded_rectangle(b(226, 722, 282, 800), radius=r(22), fill=COUCH)  # legs
-    draw.rounded_rectangle(b(742, 722, 798, 800), radius=r(22), fill=COUCH)
-    # Play button on the backrest.
-    c, h = 512, 92
-    pts = [(c - h * 0.62, 455 - h), (c - h * 0.62, 455 + h), (c + h * 0.95, 455)]
-    draw.polygon([(512 * K + (x - 512) * K * scale + dx * K, 512 * K + (y - 512) * K * scale + dy * K) for x, y in pts], fill=PLAY)
-    # A line where the seat cushion meets the backrest.
-    draw.rounded_rectangle(b(300, 600, 724, 612), radius=r(6), fill=(226, 222, 255))
+def mark(draw, scale, off):
+    """Draws the mark: 100 units map to `scale` pixels, starting at `off`."""
+    k = scale / 100
+    for x0, y0, x1, y1, r in BOXES:
+        draw.rounded_rectangle([off + x0 * k, off + y0 * k, off + x1 * k, off + y1 * k], radius=r * k, fill=MARK)
+    draw.polygon([(off + x * k, off + y * k) for x, y in PLAY], fill=MARK)
 
 
 def tile(size):
-    """The full icon: rounded gradient tile with the couch."""
+    """The full icon: a rounded indigo-black tile with the mark at 78%."""
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=230 * K, fill=255)
-    img.paste(gradient(S), (0, 0), mask)
-    couch(ImageDraw.Draw(img))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([0, 0, S - 1, S - 1], radius=S * 0.22, fill=TILE)
+    mark(draw, S * 0.78, S * 0.11)
     return img.resize((size, size), Image.LANCZOS)
 
 
 def foreground(size):
-    """Android adaptive foreground: the couch alone inside the 66% safe zone."""
+    """Android adaptive foreground: the mark alone inside the 66% safe zone."""
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    couch(ImageDraw.Draw(img), scale=0.62)
+    mark(ImageDraw.Draw(img), S * 0.5, S * 0.25)
     return img.resize((size, size), Image.LANCZOS)
 
 

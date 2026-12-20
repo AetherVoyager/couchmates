@@ -35,6 +35,25 @@ flutter test
 flutter build windows --release      # build/windows/x64/runner/Release/couchmates.exe
 ```
 
+## Linux (Debian 13, amd64)
+
+Video uses a native Wayland surface. Sign in to a Wayland desktop before starting Couchmates. An X11-only
+session can display the catalogue but cannot play video. Install newer packages manually.
+
+Build with the stock Flutter 3.47.1 Linux SDK. From `app/ui` run
+
+```bash
+sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev libepoxy-dev libegl-dev libwayland-dev libpulse-dev git curl unzip xz-utils
+flutter pub get --enforce-lockfile
+flutter build linux --release
+linux/packaging/build-deb.sh
+sudo apt install ./build/linux/couchmates_*_amd64.deb
+couchmates
+```
+
+To run directly from the build tree, launch `build/linux/x64/release/bundle/couchmates` with the adjacent
+`data` and `lib` directories in place. The first build downloads simdutf and the WebRTC library.
+
 ## Try it locally
 
 Run the Hub with its stand-in servers (see [`hub/README.md`](../../hub/README.md)), then

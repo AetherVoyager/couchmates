@@ -1,9 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:couchmates_core/couchmates_core.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../theme.dart';
 import '../widgets/poster.dart';
+import '../widgets/toasts.dart';
 
 /// Everything about a title beyond the catalog entry: TMDB through the Hub
 /// when it has a key, with gaps filled from the catalog and from Cinemeta
@@ -20,6 +23,16 @@ class TitleInfo {
     this.released,
     this.videos = const [],
   });
+
+  /// The catalog is already available while the other credits are loading.
+  factory TitleInfo.fromMeta(StremioMeta meta) => TitleInfo(
+    cast: [for (final name in meta.cast) CastMember(name: name)],
+    directors: meta.directors,
+    writers: meta.writers,
+    countries: [?meta.country],
+    released: meta.released,
+    videos: [for (final id in meta.trailers) Extra(name: 'Trailer', kind: 'Trailer', youtube: id)],
+  );
 
   final List<CastMember> cast;
   final List<String> directors;
@@ -62,7 +75,7 @@ Future<TitleInfo> loadTitleInfo(HubSession session, StremioMeta meta) async {
 
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/// Director, writers, studio, country and release date, like Plezy's info rows.
+/// Credits stay aligned even when a studio or a list of writers wraps.
 class InfoRows extends StatelessWidget {
   const InfoRows({super.key, required this.meta, required this.info});
 
@@ -72,165 +85,347 @@ class InfoRows extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final r = info.released;
+    final r = info.released ?? meta.released;
+    final directors = info.directors.isEmpty ? meta.directors : info.directors;
+    final writers = info.writers.isEmpty ? meta.writers : info.writers;
+    final countries = info.countries.isEmpty ? [?meta.country] : info.countries;
     final rows = <(String, String)>[
-      if (info.directors.isNotEmpty) (meta.isSeries ? 'Created by' : 'Director', info.directors.join(', ')),
-      if (info.writers.isNotEmpty) ('Writers', info.writers.join(', ')),
+      if (directors.isNotEmpty) (meta.isSeries ? 'Created by' : 'Director', directors.join(', ')),
+      if (writers.isNotEmpty) ('Writers', writers.join(', ')),
       if (info.studios.isNotEmpty) (meta.isSeries ? 'Network' : 'Studio', info.studios.join(', ')),
-      if (info.countries.isNotEmpty) ('Country', info.countries.join(', ')),
+      if (countries.isNotEmpty) ('Country', countries.join(', ')),
       if (r != null) (meta.isSeries ? 'First aired' : 'Released', '${r.day} ${_months[r.month - 1]} ${r.year}'),
     ];
     if (rows.isEmpty) return const SizedBox.shrink();
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: maxContentWidth),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
-          child: SizedBox(
-            width: double.infinity,
+    return _Section(
+      builder: (context, width) {
+        const gap = 24.0;
+        final columns = ((width + gap) / (MediaQuery.textScalerOf(context).scale(15) * 13 + gap)).floor().clamp(
+          1,
+          rows.length,
+        );
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: theme.colorScheme.onSurface.withValues(alpha: 0.12))),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.only(top: 20),
             child: Wrap(
-              spacing: 40,
-              runSpacing: 10,
+              spacing: gap,
+              runSpacing: 20,
               children: [
                 for (final (label, value) in rows)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 420),
+                  SizedBox(
+                    width: (width - gap * (columns - 1)) / columns,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
                           label,
-                          style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                          style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                         ),
-                        Text(value, style: theme.textTheme.bodyLarge),
+                        const SizedBox(height: 5),
+                        Text(value, style: theme.textTheme.titleMedium?.copyWith(height: 1.35)),
                       ],
                     ),
                   ),
               ],
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
-/// Trailers and featurettes; each opens on YouTube.
+/// A responsive grid keeps all trailers reachable without a horizontal scroll wheel.
 class ExtrasRow extends StatelessWidget {
-  const ExtrasRow({super.key, required this.videos});
+  const ExtrasRow({super.key, required this.videos, this.artwork});
+
+  final String? artwork;
 
   final List<Extra> videos;
+
+  Future<void> _open(Extra video) async {
+    try {
+      if (await launchUrl(video.url, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // A missing browser can either return false or throw through the plugin.
+    }
+    toasts.error("Couldn't open YouTube in your browser.");
+  }
 
   @override
   Widget build(BuildContext context) {
     if (videos.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
     return _Section(
-      title: 'Extras',
-      child: SizedBox(
-        height: 196,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          itemCount: videos.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 14),
-          itemBuilder: (_, i) {
-            final v = videos[i];
-            return SizedBox(
-              width: 240,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(10),
-                onTap: () => launchUrl(v.url, mode: LaunchMode.externalApplication),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            NetImage(v.thumbnail),
-                            const Center(child: Icon(Icons.play_circle_fill, size: 44, color: Colors.white70)),
-                          ],
-                        ),
-                      ),
+      builder: (context, width) {
+        const gap = 18.0;
+        final columns = ((width + gap) / 284).floor().clamp(1, 4);
+        final tileWidth = math.min(460.0, (width - (columns - 1) * gap) / columns);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Extras', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: gap,
+              runSpacing: 22,
+              children: [
+                for (final (index, video) in videos.indexed)
+                  SizedBox(
+                    width: tileWidth,
+                    child: HoverZoom(
+                      key: ValueKey(video),
+                      scale: 1.018,
+                      tooltip: 'Open ${video.name} on YouTube',
+                      onTap: () => _open(video),
+                      builder: (context, active) =>
+                          _ClipCard(video: video, active: active, artwork: artwork, number: index + 1),
                     ),
-                    const SizedBox(height: 6),
-                    Text(v.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
-                    Text(v.kind, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-      ),
+                  ),
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 }
 
-/// The cast as a row of portraits with names and roles.
-class CastRow extends StatelessWidget {
+class _ClipCard extends StatelessWidget {
+  const _ClipCard({required this.video, required this.active, required this.artwork, required this.number});
+  final String? artwork;
+  final int number;
+
+  final Extra video;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    const corners = BorderRadius.all(Radius.circular(12));
+    final duration = MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 200);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AspectRatio(
+          aspectRatio: 16 / 9,
+          child: AnimatedContainer(
+            duration: duration,
+            foregroundDecoration: BoxDecoration(
+              borderRadius: corners,
+              border: Border.all(color: active ? scheme.primary : Colors.white12, width: active ? 2 : 1),
+            ),
+            child: ClipRRect(
+              borderRadius: corners,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  NetImage(
+                    video.thumbnail,
+                    fallback: NetImage(
+                      artwork,
+                      alignment: Alignment((number - 2).toDouble().clamp(-1, 1), 0),
+                      fallback: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            radius: 1,
+                            colors: [Color.lerp(Cinema.raised, scheme.primary, 0.38)!, Cinema.pane],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.transparent, Colors.black87],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 14,
+                    bottom: 14,
+                    child: AnimatedContainer(
+                      duration: duration,
+                      decoration: BoxDecoration(shape: BoxShape.circle, color: active ? scheme.primary : Colors.white),
+                      padding: const EdgeInsets.all(8),
+                      child: Icon(Icons.play_arrow_rounded, size: 24, color: active ? scheme.onPrimary : Cinema.pane),
+                    ),
+                  ),
+                  const Positioned(
+                    right: 16,
+                    bottom: 16,
+                    child: Icon(Icons.open_in_new_rounded, size: 19, color: Colors.white),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          video.name == video.kind ? '${video.name} $number' : video.name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium,
+        ),
+        if (video.kind != video.name)
+          Text(video.kind, style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+      ],
+    );
+  }
+}
+
+/// Keep the first row visible, with a keyboard-accessible way to see all credits.
+class CastRow extends StatefulWidget {
   const CastRow({super.key, required this.cast});
 
   final List<CastMember> cast;
 
   @override
+  State<CastRow> createState() => _CastRowState();
+}
+
+class _CastRowState extends State<CastRow> {
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
-    if (cast.isEmpty) return const SizedBox.shrink();
+    if (widget.cast.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
     return _Section(
-      title: 'Cast',
-      child: SizedBox(
-        height: 178,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          itemCount: cast.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 16),
-          itemBuilder: (_, i) {
-            final c = cast[i];
-            final initials = c.name.split(' ').where((p) => p.isNotEmpty).take(2).map((p) => p[0]).join();
-            return SizedBox(
-              width: 104,
-              child: Column(
+      builder: (context, width) {
+        const gap = 16.0;
+        final columns = math.min(9, math.max(1, ((width + gap) / 138).floor()));
+        final tileWidth = math.min(168.0, (width - gap * (columns - 1)) / columns);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text('Cast', style: theme.textTheme.titleLarge)),
+                if (widget.cast.length > columns)
+                  TextButton.icon(
+                    onPressed: () => setState(() => _expanded = !_expanded),
+                    iconAlignment: IconAlignment.end,
+                    icon: Icon(_expanded ? Icons.expand_less : Icons.expand_more),
+                    label: Text(_expanded ? 'Show less' : 'See all (${widget.cast.length})'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            AnimatedSize(
+              alignment: Alignment.topLeft,
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              child: Wrap(
+                spacing: gap,
+                runSpacing: 22,
                 children: [
-                  ClipOval(
-                    child: SizedBox.square(
-                      dimension: 96,
+                  for (final member in widget.cast.take(_expanded ? widget.cast.length : columns))
+                    SizedBox(
+                      width: tileWidth,
+                      child: _Portrait(member: member),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _Portrait extends StatefulWidget {
+  const _Portrait({required this.member});
+
+  final CastMember member;
+
+  @override
+  State<_Portrait> createState() => _PortraitState();
+}
+
+class _PortraitState extends State<_Portrait> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final member = widget.member;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final initials = member.name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty)
+        .take(2)
+        .map((s) => s.characters.first)
+        .join();
+    final still = MediaQuery.disableAnimationsOf(context);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Tooltip(
+        message: [member.name, ?member.character].join(' · '),
+        child: Column(
+          children: [
+            FractionallySizedBox(
+              widthFactor: 0.82,
+              child: AspectRatio(
+                aspectRatio: 1,
+                child: AnimatedContainer(
+                  duration: still ? Duration.zero : const Duration(milliseconds: 190),
+                  foregroundDecoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: _hovered ? scheme.primary : Colors.white12, width: _hovered ? 2 : 1),
+                  ),
+                  child: ClipOval(
+                    child: AnimatedScale(
+                      scale: _hovered && !still ? 1.09 : 1,
+                      duration: still ? Duration.zero : const Duration(milliseconds: 350),
+                      curve: Curves.easeOutCubic,
                       child: NetImage(
-                        c.photo,
-                        fallback: Container(
-                          color: theme.colorScheme.surfaceContainerHighest,
-                          alignment: Alignment.center,
-                          child: Text(initials, style: theme.textTheme.titleLarge),
+                        member.photo,
+                        alignment: const Alignment(0, -0.45),
+                        fallback: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [Color.lerp(Cinema.raised, scheme.primary, 0.42)!, Cinema.card],
+                            ),
+                          ),
+                          child: Center(
+                            child: initials.isEmpty
+                                ? const Icon(Icons.person_outline_rounded, color: Colors.white70)
+                                : Text(initials, style: theme.textTheme.headlineSmall?.copyWith(color: Colors.white)),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    c.name,
-                    maxLines: 2,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  if (c.character != null)
-                    Text(
-                      c.character!,
-                      maxLines: 1,
-                      textAlign: TextAlign.center,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                    ),
-                ],
+                ),
               ),
-            );
-          },
+            ),
+            const SizedBox(height: 10),
+            Text(
+              member.name,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+            ),
+            if (member.character != null)
+              Text(
+                member.character!,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+          ],
         ),
       ),
     );
@@ -238,27 +433,12 @@ class CastRow extends StatelessWidget {
 }
 
 class _Section extends StatelessWidget {
-  const _Section({required this.title, required this.child});
-
-  final String title;
-  final Widget child;
+  const _Section({required this.builder});
+  final Widget Function(BuildContext, double width) builder;
 
   @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: maxContentWidth),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
-              child: Text(title, style: Theme.of(context).textTheme.titleLarge),
-            ),
-            child,
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.fromLTRB(pageGutter(context), 24, pageGutter(context), 12),
+    child: LayoutBuilder(builder: (context, constraints) => builder(context, constraints.maxWidth)),
+  );
 }

@@ -200,11 +200,11 @@ button.danger:hover{filter:none;background:rgba(255,125,139,.13)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 "#;
 
-/// The logo: the couch with a play button, on the app icon's gradient.
-pub(crate) const LOGO: &str = r##"<svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6e86ff"/><stop offset="1" stop-color="#8a4fff"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#lg)"/><g fill="#fff"><rect x="8.2" y="10" width="15.6" height="9.6" rx="2.6"/><rect x="4.6" y="14.6" width="4.4" height="8.3" rx="2.1"/><rect x="23" y="14.6" width="4.4" height="8.3" rx="2.1"/><rect x="7" y="18.2" width="18" height="4.7" rx="1"/><rect x="7.2" y="22" width="1.9" height="2.6" rx=".8"/><rect x="22.9" y="22" width="1.9" height="2.6" rx=".8"/></g><path d="M14.3 11.7 18.7 14.3 14.3 16.9z" fill="#7b6cff"/></svg>"##;
+/// The logo: the couch holding a play button, on the app icon's tile (same shapes as app/ui/tool/make_logo.py).
+pub(crate) const LOGO: &str = r##"<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" rx="22" fill="#14122a"/><g fill="#7c9cff" transform="translate(11 11) scale(.78)"><rect x="8" y="34" width="14" height="40" rx="3"/><rect x="78" y="34" width="14" height="40" rx="3"/><rect x="8" y="60" width="84" height="14" rx="3"/><rect x="15" y="70" width="8" height="12" rx="1"/><rect x="77" y="70" width="8" height="12" rx="1"/><path d="M40 20V50L66 35z"/></g></svg>"##;
 
 /// A favicon: the same logo as a data URL (the CSP allows data: images).
-const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237470ff'/%3E%3Cg fill='%23fff'%3E%3Crect x='8.2' y='10' width='15.6' height='9.6' rx='2.6'/%3E%3Crect x='4.6' y='14.6' width='4.4' height='8.3' rx='2.1'/%3E%3Crect x='23' y='14.6' width='4.4' height='8.3' rx='2.1'/%3E%3Crect x='7' y='18.2' width='18' height='4.7' rx='1'/%3E%3C/g%3E%3C/svg%3E";
+const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%2314122a'/%3E%3Cg fill='%237c9cff' transform='translate(11 11) scale(.78)'%3E%3Crect x='8' y='34' width='14' height='40' rx='3'/%3E%3Crect x='78' y='34' width='14' height='40' rx='3'/%3E%3Crect x='8' y='60' width='84' height='14' rx='3'/%3E%3Crect x='15' y='70' width='8' height='12' rx='1'/%3E%3Crect x='77' y='70' width='8' height='12' rx='1'/%3E%3Cpath d='M40 20V50L66 35z'/%3E%3C/g%3E%3C/svg%3E";
 
 /// Line icons for the rail, 24×24, drawn with the current colour.
 fn icon(name: &str) -> Markup {

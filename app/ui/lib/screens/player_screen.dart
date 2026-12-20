@@ -164,6 +164,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
         if (_started) unawaited(_loadChapters());
         _maybeResume();
         _syncRoom();
+        // mpv starts playing before a stream's length is known, so the
+        // `start` the playing listener skipped goes out here.
+        if (v > Duration.zero) unawaited(_scrobbler?.playing(_playing, _fraction));
       }),
       s.playing.listen((v) {
         setState(() => _playing = v);
@@ -779,7 +782,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _setFullscreen(bool on) async {
-    if (!(Platform.isWindows)) {
+    if (!Platform.isWindows && !Platform.isLinux) {
       await SystemChrome.setEnabledSystemUIMode(on ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
     } else {
       try {
@@ -813,6 +816,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (key != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
       _closeSubtitleSearch();
       return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.tab) {
+      _bump();
+      return KeyEventResult.ignored;
     }
     if (_delayKey(key)) {
       _bump();
@@ -911,14 +918,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       right: 16,
                       child: DelayPanel(delays: _delays, onClose: () => setState(() => _showDelays = false)),
                     ),
-                  AnimatedOpacity(
-                    opacity: _controlsVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 200),
-                    child: IgnorePointer(ignoring: !_controlsVisible, child: _controls(context, watch)),
+                  IgnorePointer(
+                    ignoring: !controls,
+                    child: ExcludeFocus(excluding: !controls, child: _controls(context, watch)),
                   ),
                   if (_showSkipIntro(room))
                     AnimatedPositioned(
-                      duration: const Duration(milliseconds: 200),
+                      duration: _motionDuration(context),
+                      curve: Curves.easeOutCubic,
                       right: 24,
                       bottom: _controlsVisible ? (MediaQuery.sizeOf(context).width < 760 ? 168 : 128) : 32,
                       child: FilledButton.icon(
@@ -960,6 +967,36 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
+  // Only animate the edge scrims. The video itself stays on the native surface.
+  Widget _band({required bool top, required Widget child}) {
+    final edge = top ? Alignment.topCenter : Alignment.bottomCenter;
+    final duration = _motionDuration(context);
+    return Align(
+      alignment: edge,
+      child: AnimatedSlide(
+        offset: _controlsVisible ? Offset.zero : Offset(0, top ? -0.12 : 0.12),
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        child: AnimatedOpacity(
+          opacity: _controlsVisible ? 1 : 0,
+          duration: duration,
+          curve: Curves.easeOut,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: edge,
+                end: -edge,
+                colors: const [Color(0xE006070D), Color(0x9906070D), Color(0x0006070D)],
+                stops: const [0, 0.46, 1],
+              ),
+            ),
+            child: SafeArea(top: top, bottom: !top, child: child),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _controls(BuildContext context, WatchTogether watch) {
     final room = watch.room;
     final video = _p.video;
@@ -973,21 +1010,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final finish = _playing && remaining > Duration.zero && rate > 0
         ? DateTime.now().add(remaining * (1 / rate))
         : null;
-    const shade = Color(0xDA000000);
-    return Column(
+    final size = MediaQuery.sizeOf(context);
+    final inset = compact ? 10.0 : 28.0;
+    final fade = size.height < 300 ? 6.0 : 36.0;
+    return Stack(
       children: [
-        Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [shade, Colors.black54, Colors.transparent],
-              stops: [0, 0.55, 1],
-            ),
-          ),
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
-          child: SafeArea(
-            bottom: false,
+        _band(
+          top: true,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(inset, compact ? 6 : 14, inset, fade),
             child: Row(
               children: [
                 IconButton(
@@ -995,7 +1026,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
                   onPressed: () => Navigator.of(context).maybePop(),
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1005,10 +1036,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         _p.meta.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: Colors.white,
                           fontFamily: displayFont,
-                          fontSize: 22,
+                          fontSize: compact ? 17 : 22,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -1050,20 +1081,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ),
           ),
         ),
-        const Spacer(),
-        Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.bottomCenter,
-              end: Alignment.topCenter,
-              colors: [shade, Colors.black54, Colors.transparent],
-              stops: [0, 0.55, 1],
-            ),
-          ),
-          padding: const EdgeInsets.fromLTRB(24, 32, 24, 12),
-          child: SafeArea(
-            top: false,
+        _band(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(inset, fade, inset, compact ? 8 : 16),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
                 PlayerTimeline(
                   position: _position,
@@ -1095,7 +1118,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       tooltip: _playing ? 'Pause' : 'Play',
                       iconSize: 34,
                       style: IconButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
-                      icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                      icon: AnimatedSwitcher(
+                        duration: _motionDuration(context),
+                        transitionBuilder: (child, a) => FadeTransition(
+                          opacity: a,
+                          child: ScaleTransition(scale: Tween(begin: 0.74, end: 1.0).animate(a), child: child),
+                        ),
+                        child: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, key: ValueKey(_playing)),
+                      ),
+
                       onPressed: _togglePlay,
                     ),
                     IconButton(
@@ -1323,6 +1354,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 }
+
+Duration _motionDuration(BuildContext context) =>
+    MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180);
 
 IconData _backIcon(int s) => switch (s) {
   5 => Icons.replay_5,

@@ -51,6 +51,29 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+// Share the Windows player's fullscreen command. SystemChrome does not
+// control a GTK window.
+static void on_window_method(FlMethodChannel*, FlMethodCall* call, gpointer data) {
+  if (g_strcmp0(fl_method_call_get_name(call), "setFullScreen") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  FlValue* args = fl_method_call_get_args(call);
+  FlValue* enabled = fl_value_get_type(args) == FL_VALUE_TYPE_MAP
+                         ? fl_value_lookup_string(args, "isFullScreen")
+                         : nullptr;
+  if (!enabled || fl_value_get_type(enabled) != FL_VALUE_TYPE_BOOL) {
+    fl_method_call_respond_error(call, "invalid_arguments", "Expected isFullScreen", nullptr, nullptr);
+    return;
+  }
+  if (fl_value_get_bool(enabled)) {
+    gtk_window_fullscreen(GTK_WINDOW(data));
+  } else {
+    gtk_window_unfullscreen(GTK_WINDOW(data));
+  }
+  fl_method_call_respond_success(call, nullptr, nullptr);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -65,11 +88,11 @@ static void my_application_activate(GApplication* application) {
   if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));
-    gtk_header_bar_set_title(header_bar, "Plezy");
+    gtk_header_bar_set_title(header_bar, "Couchmates");
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
   } else {
-    gtk_window_set_title(window, "Plezy");
+    gtk_window_set_title(window, "Couchmates");
   }
 
   gtk_window_set_default_size(window, 1280, 720);
@@ -84,6 +107,12 @@ static void my_application_activate(GApplication* application) {
 
   // Register Flutter plugins.
   fl_register_plugins(FL_PLUGIN_REGISTRY(self->flutter_view));
+
+  FlEngine* engine = fl_view_get_engine(self->flutter_view);
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) channel =
+      fl_method_channel_new(fl_engine_get_binary_messenger(engine), "plezy/window", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(channel, on_window_method, window, nullptr);
 
   // Register the MPV plugin. Video goes to the native Wayland plane; there is no other path, so a session that
   // cannot host one is refused by name rather than played into nothing.
@@ -149,6 +178,7 @@ static void my_application_init(MyApplication* self) { self->flutter_view = null
 
 MyApplication* my_application_new() {
   g_set_prgname(APPLICATION_ID);
+  g_set_application_name("Couchmates");
 
   return MY_APPLICATION(g_object_new(
       my_application_get_type(), "application-id", APPLICATION_ID, "flags", G_APPLICATION_NON_UNIQUE, nullptr));

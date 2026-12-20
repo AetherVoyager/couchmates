@@ -8,12 +8,15 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../theme.dart';
 import '../watch_together/watch_together_sheet.dart';
+import '../widgets/art_color.dart';
 import '../widgets/poster.dart';
 import 'details_extras.dart';
 import 'details_requests.dart';
 import 'home_screen.dart' show PlayButton;
 import 'media_tracks.dart';
 import 'play.dart';
+
+part 'details_episodes.dart';
 
 /// A movie or a show: a big backdrop with the title logo, facts, actions,
 /// the version, audio and subtitle pickers, and the description; then info,
@@ -35,6 +38,28 @@ class _DetailsScreenState extends State<DetailsScreen> {
   Future<TitleInfo>? _info;
   String? _infoFor;
   int? _season;
+  String? _section;
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// The page colour from the title's backdrop, like home's.
+  Color? _tint;
+  String? _tintFor;
+
+  void _tintFrom(String? url) {
+    if (url == null || url == _tintFor) return;
+    _tintFor = url;
+    unawaited(
+      artColor(url).then((c) {
+        if (mounted && c != null && _tintFor == url) setState(() => _tint = pageTintFrom(c));
+      }),
+    );
+  }
 
   @override
   void initState() {
@@ -48,10 +73,39 @@ class _DetailsScreenState extends State<DetailsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_tintFor == null) _tintFrom(widget.item.background);
+    final surface = Theme.of(context).colorScheme.surface;
     return Scaffold(
+      backgroundColor: _tint ?? surface,
       extendBodyBehindAppBar: true,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        flexibleSpace: AnimatedBuilder(
+          animation: _scroll,
+          builder: (_, _) {
+            final t = _scroll.hasClients ? ((_scroll.offset - 180) / 110).clamp(0.0, 1.0) : 0.0;
+            return Opacity(
+              opacity: t,
+              child: ColoredBox(
+                color: (_tint ?? surface).withValues(alpha: .96),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 66, right: 18),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      widget.item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
         leading: Padding(
           padding: const EdgeInsets.all(6),
           child: IconButton.filled(
@@ -77,7 +131,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
           }
           return FutureBuilder<TitleInfo>(
             future: _info,
-            builder: (context, info) => _body(context, lookup, info.data ?? const TitleInfo()),
+            builder: (context, info) => _body(context, lookup, info.data ?? TitleInfo.fromMeta(meta)),
           );
         },
       ),
@@ -96,146 +150,278 @@ class _DetailsScreenState extends State<DetailsScreen> {
     final season = _season != null && seasons.contains(_season) ? _season : (seasons.isEmpty ? null : seasons.first);
     final episodes = season == null ? const <StremioVideo>[] : listing.episodesOf(season);
     final missing = lookup.missing();
-    final bg = Theme.of(context).colorScheme.surface;
-    final hasArt = meta.background != null;
-
-    final header = _Header(meta: meta, info: info, lookup: lookup);
+    _tintFrom(meta.background);
+    final bg = _tint ?? Theme.of(context).colorScheme.surface;
+    final sections = [
+      if (season != null) 'Episodes',
+      if (info.cast.isNotEmpty ||
+          info.directors.isNotEmpty ||
+          info.writers.isNotEmpty ||
+          info.studios.isNotEmpty ||
+          info.released != null ||
+          info.countries.isNotEmpty)
+        'About',
+      if (info.videos.isNotEmpty) 'Extras',
+    ];
+    final active = sections.contains(_section) ? _section : sections.firstOrNull;
+    final motion = !MediaQuery.disableAnimationsOf(context);
+    final poster = meta.poster ?? widget.item.poster;
+    final art = meta.background ?? widget.item.background;
+    final posterWidth = (size.width * .165).clamp(154.0, 272.0);
     return CustomScrollView(
+      controller: _scroll,
       slivers: [
         SliverToBoxAdapter(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: hasArt ? (size.height * 0.72).clamp(420.0, 760.0) : 0),
-            child: Stack(
-              children: [
-                if (hasArt) Positioned.fill(child: NetImage(meta.background, alignment: Alignment.topCenter)),
-                if (hasArt)
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          stops: const [0, 0.5, 0.9],
-                          colors: [bg, bg.withValues(alpha: 0.7), bg.withValues(alpha: 0.05)],
-                        ),
+          child: Stack(
+            alignment: Alignment.bottomLeft,
+            children: [
+              if (art != null)
+                Positioned.fill(
+                  child: ClipRect(
+                    child: AnimatedBuilder(
+                      animation: _scroll,
+                      child: _Reveal(zoom: true, child: NetImage(art, alignment: const Alignment(.6, -.5))),
+                      builder: (_, child) => Transform.translate(
+                        offset: Offset(0, motion && _scroll.hasClients ? max(0, _scroll.offset) * .28 : 0),
+                        child: child,
                       ),
                     ),
                   ),
-                if (hasArt)
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          stops: const [0, 0.25, 0.7, 1],
-                          colors: [Colors.black54, Colors.transparent, Colors.transparent, bg],
-                        ),
-                      ),
-                    ),
-                  ),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(gutter, kToolbarHeight + (hasArt ? 120 : 32), gutter, 16),
-                  child: wide && !hasArt && meta.poster != null
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(
-                              width: 220,
-                              child: AspectRatio(
-                                aspectRatio: posterAspect,
-                                child: ClipRRect(borderRadius: BorderRadius.circular(6), child: NetImage(meta.poster)),
-                              ),
-                            ),
-                            const SizedBox(width: 32),
-                            Expanded(child: header),
-                          ],
-                        )
-                      : ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: header),
                 ),
-              ],
-            ),
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [bg.withValues(alpha: .95), bg.withValues(alpha: .77), Colors.transparent],
+                      stops: [0, wide ? .4 : .2, 1],
+                    ),
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.black38, Colors.transparent, Colors.black26, bg],
+                      stops: const [0, .23, .56, 1],
+                    ),
+                  ),
+                ),
+              ),
+              ConstrainedBox(
+                constraints: BoxConstraints(minHeight: art == null ? 0 : (size.height * .61).clamp(380, 680)),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    gutter,
+                    wide
+                        ? 98
+                        : art == null
+                        ? 80
+                        : 158,
+                    gutter,
+                    30,
+                  ),
+                  child: Align(
+                    alignment: Alignment.bottomLeft,
+                    heightFactor: 1,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        if (wide && poster != null) ...[
+                          _Reveal(
+                            child: _Cover(url: poster, width: posterWidth, title: meta.name),
+                          ),
+                          SizedBox(width: size.width >= 1100 ? 42 : 24),
+                        ],
+                        Flexible(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: wide ? (size.width * .46).clamp(518, 710) : 710),
+                            child: _Reveal(
+                              delayed: true,
+                              child: _Header(meta: meta, info: info, lookup: lookup),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-        SliverToBoxAdapter(
-          child: InfoRows(meta: meta, info: info),
-        ),
-        SliverToBoxAdapter(child: CastRow(cast: info.cast)),
-        if (season != null) ...[
+        if (sections.length > 1)
           SliverToBoxAdapter(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(gutter, 28, gutter, 8),
-              child: Row(
-                children: [
-                  Text('Episodes', style: Theme.of(context).textTheme.headlineSmall),
-                  const SizedBox(width: 20),
-                  if (seasons.length > 1)
-                    _SeasonPicker(seasons: seasons, season: season, onPicked: (s) => setState(() => _season = s))
-                  else
-                    Text(
-                      season == 0 ? 'Specials' : 'Season $season',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Cinema.muted),
-                    ),
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: playable
-                            ? _SeasonWatchedButton(meta: meta, episodes: episodes)
-                            : RequestSeasonButton(meta: meta, episodes: episodes),
+              padding: EdgeInsets.symmetric(horizontal: gutter),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.black26,
+                    border: Border.all(color: Colors.white12),
+                    borderRadius: BorderRadius.circular(32),
+                  ),
+                  child: DefaultTabController(
+                    key: ValueKey(sections.join()),
+                    length: sections.length,
+                    initialIndex: sections.indexOf(active!),
+                    animationDuration: motion ? const Duration(milliseconds: 320) : Duration.zero,
+                    child: TabBar(
+                      isScrollable: true,
+                      tabAlignment: TabAlignment.start,
+                      dividerHeight: 0,
+                      padding: const EdgeInsets.all(4),
+                      splashBorderRadius: BorderRadius.circular(30),
+                      indicatorSize: TabBarIndicatorSize.tab,
+                      indicator: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.white24, Colors.white12],
+                        ),
+                        borderRadius: BorderRadius.circular(30),
+                        border: Border.all(color: Colors.white24),
                       ),
+                      labelColor: Colors.white,
+                      unselectedLabelColor: Colors.white60,
+                      onTap: (i) => setState(() => _section = sections[i]),
+                      tabs: [for (final name in sections) Tab(height: 38, text: name)],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
           ),
-          SliverList.builder(
-            itemCount: episodes.length,
-            itemBuilder: (context, i) => _EpisodeTile(meta: meta, video: episodes[i], requesting: !playable),
+        if (active == 'Episodes' && season != null) ...[
+          _Episodes(
+            artwork: episodeArtwork(lookup, season),
+            meta: meta,
+            seasons: seasons,
+            season: season,
+            onPicked: (s) => setState(() => _season = s),
+            episodes: episodes,
+            playable: playable,
           ),
-        ],
-        if (playable && missing.isNotEmpty)
+          if (playable && missing.isNotEmpty)
+            SliverToBoxAdapter(
+              child: MissingEpisodes(meta: meta, missing: missing),
+            ),
+        ] else if (active != null)
           SliverToBoxAdapter(
-            child: MissingEpisodes(meta: meta, missing: missing),
+            child: _Reveal(
+              key: ValueKey(active),
+              child: active == 'Extras'
+                  ? ExtrasRow(videos: info.videos, artwork: art ?? poster)
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        CastRow(cast: info.cast),
+                        InfoRows(meta: meta, info: info),
+                      ],
+                    ),
+            ),
           ),
-        SliverToBoxAdapter(child: ExtrasRow(videos: info.videos)),
         const SliverToBoxAdapter(child: SizedBox(height: 48)),
       ],
     );
   }
 }
 
-class _SeasonPicker extends StatelessWidget {
-  const _SeasonPicker({required this.seasons, required this.season, required this.onPicked});
-
-  final List<int> seasons;
-  final int season;
-  final ValueChanged<int> onPicked;
-
+class _Reveal extends StatelessWidget {
+  const _Reveal({super.key, required this.child, this.zoom = false, this.delayed = false});
+  final Widget child;
+  final bool zoom, delayed;
   @override
   Widget build(BuildContext context) {
-    String name(int s) => s == 0 ? 'Specials' : 'Season $s';
-    return PopupMenuButton<int>(
-      tooltip: 'Season',
-      initialValue: season,
-      onSelected: onPicked,
-      itemBuilder: (_) => [for (final s in seasons) PopupMenuItem(value: s, child: Text(name(s)))],
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: const Color(0xFF242424),
-          border: Border.all(color: const Color(0xFF4D4D4D)),
-          borderRadius: BorderRadius.circular(4),
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      curve: Interval(delayed ? .16 : 0, 1, curve: Curves.easeOutCubic),
+      duration: Duration(
+        milliseconds: zoom
+            ? 1100
+            : delayed
+            ? 620
+            : 460,
+      ),
+      child: child,
+      builder: (_, t, child) => zoom
+          ? Transform.scale(scale: 1 + .065 * (1 - t), child: child)
+          : Opacity(
+              opacity: t,
+              child: Transform.translate(offset: Offset(0, 24 * (1 - t)), child: child),
+            ),
+    );
+  }
+}
+
+class _Cover extends StatefulWidget {
+  const _Cover({required this.url, required this.width, required this.title});
+  final String url, title;
+  final double width;
+  @override
+  State<_Cover> createState() => _CoverState();
+}
+
+class _CoverState extends State<_Cover> {
+  Offset _pointer = Offset.zero;
+  @override
+  Widget build(BuildContext context) {
+    final height = widget.width / posterAspect;
+    final still = MediaQuery.disableAnimationsOf(context);
+    return MouseRegion(
+      onHover: still
+          ? null
+          : (e) => setState(
+              () => _pointer = Offset(e.localPosition.dx / widget.width - .5, e.localPosition.dy / height - .5),
+            ),
+      onExit: (_) => setState(() => _pointer = Offset.zero),
+      child: TweenAnimationBuilder<Offset>(
+        tween: Tween(end: still ? Offset.zero : _pointer),
+        duration: still ? Duration.zero : const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: SizedBox(
+            width: widget.width,
+            height: height,
+            child: NetImage(
+              widget.url,
+              fallback: ColoredBox(
+                color: Colors.black38,
+                child: Center(child: Text(widget.title)),
+              ),
+            ),
+          ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(name(season), style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(width: 8),
-            const Icon(Icons.arrow_drop_down),
-          ],
+        builder: (_, p, child) => Transform(
+          alignment: Alignment.center,
+          transform: Matrix4.identity()
+            ..setEntry(3, 2, .001)
+            ..rotateY(p.dx * .26)
+            ..rotateX(-p.dy * .22),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 30, offset: Offset(0, 14))],
+            ),
+            foregroundDecoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white24),
+              gradient: RadialGradient(
+                center: Alignment(p.dx * 2, p.dy * 2),
+                radius: .9,
+                colors: [
+                  Colors.white.withValues(alpha: p.distance * .27),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+            child: child,
+          ),
         ),
       ),
     );
@@ -256,6 +442,7 @@ class _Header extends StatefulWidget {
 
 class _HeaderState extends State<_Header> {
   /// What the Play button plays and the tracks picked for it.
+  bool _expanded = false;
   MediaChoice _choice = const MediaChoice();
 
   StremioMeta get meta => widget.meta;
@@ -268,16 +455,31 @@ class _HeaderState extends State<_Header> {
     final title = Text(meta.name, style: theme.textTheme.displaySmall?.copyWith(color: Colors.white));
 
     // What the main button plays, and how far into it.
-    final isShow = meta.isSeries && meta.videos.isNotEmpty;
-    final video = isShow ? (continueEpisode(progress, meta) ?? meta.episodesOf(meta.seasons.first).firstOrNull) : null;
+    final seasons = meta.seasons;
+    final seasonCount = seasons.where((s) => s != 0).length;
+    final isShow = meta.isSeries && seasons.isNotEmpty;
+    final video = isShow ? (continueEpisode(progress, meta) ?? meta.episodesOf(seasons.first).firstOrNull) : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Row(
+          children: [
+            Container(height: 2, width: 24, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(
+                meta.isSeries ? 'TV SERIES' : 'MOVIE',
+                style: theme.textTheme.labelMedium?.copyWith(letterSpacing: 2.8, color: Colors.white70),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
         // The title's logo artwork when there is one.
         if (meta.logo != null)
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 140, maxWidth: 480),
+            constraints: const BoxConstraints(maxHeight: 106, maxWidth: 400),
             child: LogoImage(meta.logo!, fallback: title, alignment: Alignment.centerLeft, label: meta.name),
           )
         else
@@ -288,10 +490,11 @@ class _HeaderState extends State<_Header> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            if (meta.imdbRating != null) _Fact('★ ${meta.imdbRating!.toStringAsFixed(1)}', strong: true),
             if (meta.releaseInfo != null) _Fact(meta.releaseInfo!),
+            if (meta.isSeries && seasonCount > 0) _Fact(seasonCount == 1 ? '1 season' : '$seasonCount seasons'),
             if (info.certification != null) _Fact(info.certification!, outlined: true),
             if (meta.runtime != null) _Fact(meta.runtime!),
-            if (meta.imdbRating != null) _Fact('★ ${meta.imdbRating!.toStringAsFixed(1)}', strong: true),
             if (meta.genres.isNotEmpty) _Fact(meta.genres.take(3).join(' · ')),
           ],
         ),
@@ -302,7 +505,56 @@ class _HeaderState extends State<_Header> {
             style: theme.textTheme.titleMedium?.copyWith(fontStyle: FontStyle.italic, color: Cinema.muted),
           ),
         ],
-        const SizedBox(height: 22),
+        if (meta.description case final String description) ...[
+          const SizedBox(height: 14),
+          LayoutBuilder(
+            builder: (context, c) {
+              final style = theme.textTheme.bodyLarge?.copyWith(
+                color: Colors.white.withValues(alpha: .9),
+                height: 1.45,
+              );
+              final painter = TextPainter(
+                text: TextSpan(text: description, style: style),
+                textScaler: MediaQuery.textScalerOf(context),
+                textDirection: Directionality.of(context),
+                maxLines: 3,
+              )..layout(maxWidth: c.maxWidth);
+              final long = painter.didExceedMaxLines;
+              painter.dispose();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AnimatedSize(
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 280),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topLeft,
+                    child: Text(
+                      description,
+                      style: style,
+                      maxLines: _expanded ? null : 3,
+                      overflow: _expanded ? null : TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (long)
+                    TextButton.icon(
+                      onPressed: () => setState(() => _expanded = !_expanded),
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: Colors.white,
+                      ),
+                      label: Text(_expanded ? 'Less' : 'Read more'),
+                      iconAlignment: IconAlignment.end,
+                      icon: Icon(_expanded ? Icons.expand_less : Icons.expand_more, size: 18),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+        const SizedBox(height: 20),
         if (widget.lookup.playable) ...[
           _Actions(meta: meta, info: info, video: video, choice: _choice),
           const SizedBox(height: 18),
@@ -335,10 +587,6 @@ class _HeaderState extends State<_Header> {
             ),
           ],
         ],
-        if (meta.description != null) ...[
-          const SizedBox(height: 18),
-          Text(meta.description!, style: theme.textTheme.bodyLarge?.copyWith(color: Colors.white, height: 1.45)),
-        ],
       ],
     );
   }
@@ -355,14 +603,15 @@ class _Fact extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final style = theme.textTheme.titleSmall?.copyWith(
-      color: strong ? const Color(0xFF46D369) : Colors.white.withValues(alpha: 0.9),
+      color: strong ? const Color(0xFFFFD986) : Colors.white.withValues(alpha: 0.9),
       fontWeight: strong ? FontWeight.w700 : FontWeight.w500,
     );
-    if (!outlined) return Text(text, style: style);
+    if (!outlined && !strong) return Text(text, style: style);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.white70),
+        color: strong ? const Color(0x22FFBF40) : null,
+        border: Border.all(color: strong ? const Color(0x66FFD986) : Colors.white54),
         borderRadius: BorderRadius.circular(3),
       ),
       child: Text(text, style: style),
@@ -440,6 +689,7 @@ class _Actions extends StatelessWidget {
           ),
         _ActionButton(
           icon: list.contains(meta.id) ? Icons.check_rounded : Icons.add_rounded,
+          selected: list.contains(meta.id),
           tooltip: list.contains(meta.id) ? 'Remove from My list' : 'Add to My list',
           onPressed: () => list.toggle(meta),
         ),
@@ -499,165 +749,16 @@ class _ActionButton extends StatelessWidget {
       minimumSize: const Size(46, 46),
       backgroundColor: selected ? Colors.white : Colors.black.withValues(alpha: 0.35),
       foregroundColor: selected ? Colors.black : Colors.white,
-      side: const BorderSide(color: Colors.white70, width: 2),
+      side: const BorderSide(color: Colors.white30),
     ),
-    icon: Icon(icon),
+    icon: AnimatedSwitcher(
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 210),
+      transitionBuilder: (child, a) => ScaleTransition(scale: a, child: child),
+      child: Icon(icon, key: ValueKey(icon)),
+    ),
     onPressed: onPressed,
   );
 }
-
-class _SeasonWatchedButton extends StatelessWidget {
-  const _SeasonWatchedButton({required this.meta, required this.episodes});
-
-  final StremioMeta meta;
-  final List<StremioVideo> episodes;
-
-  @override
-  Widget build(BuildContext context) {
-    final progress = context.watch<ProgressStore>();
-    if (episodes.isEmpty) return const SizedBox.shrink();
-    final all = episodes.every((e) => progress.isWatched(e.id));
-    return TextButton.icon(
-      onPressed: () {
-        final season = episodes.first.season;
-        if (season != null) unawaited(context.read<HubSession>().markWatched(meta, season: season, watched: !all));
-        progress.setManyWatched(meta, episodes, watched: !all);
-      },
-      style: TextButton.styleFrom(foregroundColor: Cinema.muted),
-      icon: Icon(all ? Icons.remove_done_rounded : Icons.done_all_rounded),
-      label: Text(all ? 'Mark season not watched' : 'Mark season watched'),
-    );
-  }
-}
-
-class _EpisodeTile extends StatelessWidget {
-  const _EpisodeTile({required this.meta, required this.video, this.requesting = false});
-
-  final StremioMeta meta;
-  final StremioVideo video;
-
-  /// The show isn't in the library: the episode can be asked for, not played.
-  final bool requesting;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final progress = context.watch<ProgressStore>();
-    final p = progress.of(video.id);
-    final watched = p?.finished ?? false;
-    final released = video.released;
-    final upcoming = released != null && released.isAfter(DateTime.now());
-    final gutter = pageGutter(context);
-    final narrow = MediaQuery.sizeOf(context).width < 600;
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: gutter - 12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: requesting ? null : () => playTitle(context, meta: meta, video: video),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Color(0xFF2A2A2A))),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              if (!narrow)
-                SizedBox(
-                  width: 48,
-                  child: Text(
-                    '${video.episode ?? ''}',
-                    style: theme.textTheme.headlineSmall?.copyWith(color: Cinema.muted),
-                  ),
-                ),
-              SizedBox(
-                width: narrow ? 140 : 200,
-                child: AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        NetImage(video.thumbnail ?? meta.background),
-                        if (!requesting)
-                          const Center(child: Icon(Icons.play_circle_outline, size: 40, color: Colors.white70)),
-                        if (watched)
-                          const Positioned(
-                            top: 6,
-                            right: 6,
-                            child: CircleAvatar(
-                              radius: 12,
-                              backgroundColor: Colors.black54,
-                              child: Icon(Icons.check, size: 16, color: Colors.white),
-                            ),
-                          ),
-                        if (p != null && p.resumable)
-                          Align(
-                            alignment: Alignment.bottomCenter,
-                            child: LinearProgressIndicator(
-                              value: p.fraction,
-                              minHeight: 4,
-                              backgroundColor: Colors.white24,
-                              color: theme.colorScheme.primary,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      narrow && video.episode != null ? '${video.episode}. ${video.title}' : video.title,
-                      style: theme.textTheme.titleMedium?.copyWith(color: watched ? Cinema.muted : Colors.white),
-                    ),
-                    if (released != null)
-                      Text(
-                        upcoming ? 'Coming ${_date(released)}' : _date(released),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: upcoming ? theme.colorScheme.primary : Cinema.faint,
-                        ),
-                      ),
-                    if (video.overview != null) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        video.overview!,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(color: Cinema.muted),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              if (requesting)
-                EpisodeRequestButton(meta: meta, video: video)
-              else
-                IconButton(
-                  tooltip: watched ? 'Mark as not watched' : 'Mark as watched',
-                  color: Cinema.muted,
-                  icon: Icon(watched ? Icons.check_circle_rounded : Icons.check_circle_outline_rounded),
-                  onPressed: () {
-                    unawaited(context.read<HubSession>().markWatched(meta, video: video, watched: !watched));
-                    progress.setWatched(meta, video: video, watched: !watched);
-                  },
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-String _date(DateTime d) => '${d.day} ${_months[d.month - 1]} ${d.year}';
 
 /// The episode to continue a show with: the one in progress, or the one
 /// after the last finished episode. Null if nothing was watched.

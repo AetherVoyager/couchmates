@@ -6,7 +6,7 @@
 #include "mpv/display_mode_manager.h"
 #include "mpv/mpv_plugin.h"
 
-static constexpr wchar_t kWindowPlacementKey[] = L"Software\\Plezy";
+static constexpr wchar_t kWindowPlacementKey[] = L"Software\\Couchmates";
 static constexpr wchar_t kWindowPlacementValue[] = L"WindowPlacement";
 
 // How long a closing window waits for Dart to tell the Hub it's leaving.

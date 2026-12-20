@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.19)
 project(couchmates LANGUAGES CXX)
 
-# libmpv comes from our unified build repository
-# (https://github.com/edde746/mpv-build), which publishes per-commit,
-# content-addressed dev packages in the classic mpv-dev shape:
+# libmpv is built by https://github.com/edde746/mpv-build and mirrored
+# unchanged on Couchmates' build-deps-1 prerelease. Its per-commit,
+# content-addressed dev packages are in the classic mpv-dev shape:
 # libmpv-2.dll, libmpv.dll.a and include/mpv/*.h at the archive root.
 # The asset name and checksum per arch are read from mpv-build.lock.json,
 # the single pin shared with Android and Linux (moved by
@@ -141,8 +141,7 @@ function(APPLY_STANDARD_SETTINGS TARGET)
   # compiler PDB is involved. /DEBUG turns the linker's REF and ICF off by
   # default; they are restored so the shipped binaries stay the size they
   # were. PDBs never reach the bundle: plugin PDBs stay next to their DLL in
-  # the build tree, the runner's goes to link-artifacts (below), and
-  # scripts/release/upload_symbols.dart uploads them from there.
+  # the build tree and the runner's goes to link-artifacts (below).
   target_compile_options(${TARGET} PRIVATE "$<$<CONFIG:Profile,Release>:/Z7>")
   target_link_options(${TARGET} PRIVATE
     "$<$<CONFIG:Profile,Release>:/DEBUG:FULL>"
