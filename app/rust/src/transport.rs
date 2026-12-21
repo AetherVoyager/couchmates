@@ -6,20 +6,32 @@ use eframe::egui::{
     self, Align2, Button, Color32, ColorImage, FontId, Key, Mesh, Rect, RichText, Sense, Slider, TextureHandle,
     TextureOptions, Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
+mod icons;
+use icons::Icon;
+mod settings;
 
 const GOLD: Color32 = Color32::from_rgb(255, 190, 100);
 const WHITE: Color32 = Color32::WHITE;
 const INK: Color32 = Color32::from_rgb(15, 18, 24);
 
-#[derive(Default, Clone)]
-struct Overlay {
+#[derive(Default)]
+pub struct Overlay {
+    timer: Option<Instant>,
+    stats: bool,
+    tab: settings::Tab,
     texture: Option<TextureHandle>,
     last_input: Option<f64>,
     menu: Option<Menu>,
     preview: Option<f64>,
     dragging: bool,
     focused: bool,
+}
+
+impl Overlay {
+    pub fn timer_active(&self) -> bool {
+        self.timer.is_some()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -205,12 +217,14 @@ fn menu(
     p: &mut Player,
     state: &mut Overlay,
     area: Rect,
-    which: Menu,
     hub: &Hub,
     request: &SubtitleSearchRequest,
+    autoplay: &mut bool,
 ) {
+    let Some(which) = state.menu else { return };
+    let top = if which == Menu::Playback { (area.bottom() - 510.).max(area.top() + 60.) } else { area.top() + 60. };
     let bounds = Rect::from_min_max(
-        pos2((area.right() - 350.).max(area.left()), area.top() + 60.),
+        pos2((area.right() - 396.).max(area.left()), top),
         pos2(area.right() - 16., area.bottom() - 104.),
     );
     ui.painter().rect_filled(bounds, 0, INK);
@@ -218,7 +232,8 @@ fn menu(
     let mut panel = ui.new_child(UiBuilder::new().max_rect(bounds.shrink(14.)).id_salt("settings"));
     panel.set_clip_rect(bounds);
     panel.interact(bounds, panel.scope_id().with("sheet"), Sense::click());
-    panel.spacing_mut().item_spacing.y = 8.;
+    panel.spacing_mut().item_spacing = vec2(6., 7.);
+    panel.spacing_mut().button_padding = vec2(6., 4.);
     let title = match which {
         Menu::Audio => "Audio",
         Menu::Subtitles => "Subtitles",
@@ -227,13 +242,19 @@ fn menu(
     };
     panel.horizontal(|ui| {
         ui.heading(title);
-        if action(ui, "Close", false, &mut state.focused) {
-            state.menu = None;
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if Icon::Close.button(ui, false, &mut state.focused) {
+                state.menu = None;
+            }
+        });
     });
+    if which == Menu::Playback {
+        settings::tabs(&mut panel, state);
+    }
     panel.separator();
-    egui::ScrollArea::vertical().id_salt(title).show(&mut panel, |ui| {
-        ui.set_width(ui.available_width());
+    egui::ScrollArea::vertical().id_salt((title, state.tab)).show(&mut panel, |ui| {
+        // Keep the floating scrollbar clear of the right-aligned values.
+        ui.set_width(ui.available_width() - 10.);
         match which {
             Menu::Audio | Menu::Subtitles => {
                 let sub = which == Menu::Subtitles;
@@ -259,28 +280,9 @@ fn menu(
                     }
                 }
                 ui.separator();
-                let mut delay = if sub { p.controls.sub_delay } else { p.controls.audio_delay };
-                ui.label("Sync offset");
-                if ui.add(Slider::new(&mut delay, -5.0..=5.0).step_by(0.05).suffix(" s")).changed() {
-                    p.set(if sub { c"sub-delay" } else { c"audio-delay" }, delay);
-                }
-                if sub {
-                    let mut size = p.controls.sub_scale;
-                    ui.label("Subtitle size");
-                    if ui.add(Slider::new(&mut size, 0.5..=2.5).step_by(0.05).suffix("×")).changed() {
-                        p.set(c"sub-scale", size);
-                    }
-                }
+                settings::sync(ui, p, sub);
             }
-            Menu::Playback => {
-                ui.label("Playback speed");
-                for speed in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.] {
-                    let label = if speed == 1. { "1×   Normal".into() } else { format!("{speed}×") };
-                    if action(ui, &label, (p.speed() - speed).abs() < 0.001, &mut state.focused) {
-                        p.set_speed(speed);
-                    }
-                }
-            }
+            Menu::Playback => settings::panel(ui, p, state, autoplay),
             Menu::Chapters => {
                 for (i, ch) in p.controls.chapters.clone().iter().enumerate() {
                     let label = if ch.title.is_empty() { format!("Chapter {}", i + 1) } else { ch.title.clone() };
@@ -294,9 +296,15 @@ fn menu(
     });
 }
 
-pub fn show(ui: &mut Ui, p: &mut Player, name: &str, hub: &Hub, request: SubtitleSearchRequest) -> bool {
-    let id = ui.scope_id().with("embedded-player");
-    let mut state = ui.ctx().data_mut(|data| data.remove_temp::<Overlay>(id)).unwrap_or_default();
+pub fn show(
+    ui: &mut Ui,
+    p: &mut Player,
+    state: &mut Overlay,
+    autoplay: &mut bool,
+    name: &str,
+    hub: &Hub,
+    request: SubtitleSearchRequest,
+) -> bool {
     let drop = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
     if drop.is_some() {
         state.menu = Some(Menu::Subtitles);
@@ -307,10 +315,13 @@ pub fn show(ui: &mut Ui, p: &mut Player, name: &str, hub: &Hub, request: Subtitl
     if ui.input(|i| !i.events.is_empty()) || state.last_input.is_none() {
         state.last_input = Some(now);
     }
-    let mut stop = p.finished() || shortcuts(ui, p, &mut state);
+    let mut stop = p.finished() || state.timer.is_some_and(|end| Instant::now() >= end) || shortcuts(ui, p, state);
     let position = p.position().unwrap_or_default();
     let duration = p.duration().unwrap_or_default();
-    picture(ui, p, &mut state, area);
+    picture(ui, p, state, area);
+    if state.stats {
+        settings::stats(ui, p, area);
+    }
     let surface = ui.allocate_rect(area, Sense::click());
     if surface.clicked() && state.menu.take().is_none() {
         p.toggle_pause();
@@ -334,12 +345,7 @@ pub fn show(ui: &mut Ui, p: &mut Player, name: &str, hub: &Hub, request: Subtitl
         top.spacing_mut().button_padding.x = 5.;
         top.spacing_mut().item_spacing.x = 6.;
         top.horizontal(|ui| {
-            let (icon, _) = ui.allocate_exact_size(vec2(10., 36.), Sense::hover());
-            let start = icon.center() - vec2(3., 0.);
-            for offset in [-6., 6.] {
-                ui.painter().line_segment([start, start + vec2(6., offset)], (1.8, WHITE));
-            }
-            stop |= action(ui, "Back", false, &mut state.focused);
+            stop |= Icon::Back.button(ui, false, &mut state.focused);
             ui.separator();
             ui.add(egui::Label::new(RichText::new(name).size(19.).strong().color(WHITE)).truncate());
         });
@@ -347,7 +353,7 @@ pub fn show(ui: &mut Ui, p: &mut Player, name: &str, hub: &Hub, request: Subtitl
             seek_bar(
                 ui,
                 p,
-                &mut state,
+                state,
                 Rect::from_min_max(pos2(x, bottom - 92.), pos2(right, bottom - 62.)),
                 position,
                 duration,
@@ -367,15 +373,13 @@ pub fn show(ui: &mut Ui, p: &mut Player, name: &str, hub: &Hub, request: Subtitl
         row.spacing_mut().item_spacing.x = if compact { 2. } else { 4. };
         row.spacing_mut().button_padding = vec2(if compact { 3. } else { 6. }, 5.);
         row.horizontal_centered(|ui| {
-            if action(ui, if p.paused() { "Play" } else { "Pause" }, true, &mut state.focused) {
+            let play = if p.paused() { Icon::Play } else { Icon::Pause };
+            if play.button(ui, true, &mut state.focused) {
                 p.toggle_pause();
             }
-            if area.width() > 770. {
-                if action(ui, "−10 s", false, &mut state.focused) {
-                    p.seek_relative(-10);
-                }
-                if action(ui, "+10 s", false, &mut state.focused) {
-                    p.seek_relative(10);
+            for forward in [false, true] {
+                if Icon::Skip(forward).button(ui, false, &mut state.focused) {
+                    p.seek_relative(if forward { 10 } else { -10 });
                 }
             }
             ui.label(
@@ -383,35 +387,24 @@ pub fn show(ui: &mut Ui, p: &mut Player, name: &str, hub: &Hub, request: Subtitl
                     .color(WHITE),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if action(
-                    ui,
-                    if current_fullscreen(ui) {
-                        "Window"
-                    } else if compact {
-                        "Full"
-                    } else {
-                        "Full screen"
-                    },
-                    false,
-                    &mut state.focused,
-                ) {
+                if Icon::Fullscreen(current_fullscreen(ui)).button(ui, false, &mut state.focused) {
                     fullscreen(ui);
                 }
-                for (label, which) in [
-                    (format!("{}×", p.speed()), Menu::Playback),
-                    (if compact { "Subs" } else { "Subtitles" }.into(), Menu::Subtitles),
-                    ("Audio".into(), Menu::Audio),
-                    ("Chapters".into(), Menu::Chapters),
+                for (icon, which) in [
+                    (Icon::Settings, Menu::Playback),
+                    (Icon::Subtitles, Menu::Subtitles),
+                    (Icon::Audio, Menu::Audio),
+                    (Icon::Chapters, Menu::Chapters),
                 ] {
                     if which == Menu::Chapters && p.controls.chapters.is_empty() {
                         continue;
                     }
                     let open = state.menu == Some(which);
-                    if action(ui, &label, open, &mut state.focused) {
+                    if icon.button(ui, open || (which == Menu::Playback && state.timer_active()), &mut state.focused) {
                         state.menu = (!open).then_some(which);
                     }
                 }
-                if area.width() > 965. {
+                if !compact {
                     ui.spacing_mut().slider_width = 82.;
                     let mut volume = p.volume();
                     let vol = ui.add(Slider::new(&mut volume, 0.0..=100.).show_value(false).trailing_fill(true));
@@ -421,21 +414,15 @@ pub fn show(ui: &mut Ui, p: &mut Player, name: &str, hub: &Hub, request: Subtitl
                     }
                     vol.on_hover_text(format!("Volume  {volume:.0}%"));
                 }
-                if action(ui, if p.controls.muted { "Unmute" } else { "Mute" }, p.controls.muted, &mut state.focused) {
+                if Icon::Speaker(p.controls.muted).button(ui, p.controls.muted, &mut state.focused) {
                     p.toggle_mute();
                 }
             });
         });
-        if let Some(which) = state.menu {
-            menu(ui, p, &mut state, area, which, hub, &request);
-        }
+        menu(ui, p, state, area, hub, &request, autoplay);
     }
-    if stop {
-        if current_fullscreen(ui) {
-            fullscreen(ui);
-        }
-    } else {
-        ui.ctx().data_mut(|data| data.insert_temp(id, state));
+    if stop && current_fullscreen(ui) {
+        fullscreen(ui);
     }
     stop
 }

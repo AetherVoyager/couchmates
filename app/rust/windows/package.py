@@ -1,7 +1,6 @@
 """Package a locked x86_64-pc-windows-msvc release build. Requires Python 3.11+."""
 import ctypes
 import hashlib
-import json
 import os
 from pathlib import Path
 import shutil
@@ -17,10 +16,8 @@ UI = ROOT / "app/ui"
 TARGET = ROOT / "target"
 OUT = TARGET / "windows-preview"
 EXE = "couchmates-desktop.exe"
-# Same x64 loader as app/ui/windows/CMakeLists.txt. The pinned mpv imports
-# vulkan-1.dll even when the active player backend doesn't use Vulkan.
-VULKAN = "1.4.357.0"
-VULKAN_SHA256 = "a14672efed15aafc7f5a16572d35cd3a3416eadf670aeee3cdf50ee32d5fbf83"
+MPV_VERSION = "0.42.0"
+MPV_SHA256 = "b99e0d183024ae479d1b36a93fa262c0297dfb025b99715b98da377ffb6c2913"
 
 
 def sha256(path):
@@ -28,44 +25,30 @@ def sha256(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def unpack(archive, digest, bundle, members, licenses=False):
-    if sha256(archive) != digest:
+def unpack_mpv(archive, bundle):
+    if sha256(archive) != MPV_SHA256:
         raise ValueError(f"SHA-256 mismatch for {archive.name}")
     with ZipFile(archive) as z:
-        for source, dest in members.items():
+        for source, dest in (("libmpv-2.dll", "libmpv-2.dll"), ("LICENSE.GPL", "libmpv-LICENSE.GPL")):
             with z.open(source) as src, (bundle / dest).open("wb") as dst:
                 shutil.copyfileobj(src, dst)
-        if licenses:
-            z.extractall(bundle, [n for n in z.namelist() if n.startswith("licenses/")])
 
 
 def stage_native(work, bundle):
-    windows = json.loads((UI / "mpv-build.lock.json").read_text())["artifacts"]["windows"]
-    x64 = windows["assets"]["x86_64"]
-    tag = windows["assetBase"].rsplit("/", 1)[1]
-    subprocess.run(["gh", "release", "download", tag, "--repo", "AetherVoyager/couchmates",
-                    "--pattern", x64["asset"], "--dir", work], check=True)
-    unpack(work / x64["asset"], x64["checksum"], bundle, {"libmpv-2.dll": "libmpv-2.dll"}, licenses=True)
-
-    url = f"https://sdk.lunarg.com/sdk/download/{VULKAN}/windows/vulkan-runtime-components.zip"
-    vulkan = work / "vulkan.zip"
-    subprocess.run(["curl", "--fail", "--location", "--retry", "3", "--user-agent", "curl/8.4.0",
-                    "--output", vulkan, url], check=True)
-    components = f"VulkanRT-X64-{VULKAN}-Components"
-    unpack(vulkan, VULKAN_SHA256, bundle, {
-        f"{components}/x64/vulkan-1.dll": "vulkan-1.dll",
-        f"{components}/VulkanRT-License.txt": "VulkanRT-License.txt",
-    })
+    asset = f"libmpv-v{MPV_VERSION}-x86_64-w64-mingw32-gpl.zip"
+    url = f"https://github.com/mpv-player/mpv/releases/download/v{MPV_VERSION}/{asset}"
+    subprocess.run(["curl.exe", "--fail", "--location", "--retry", "3",
+                    "--output", work / asset, url], check=True)
+    unpack_mpv(work / asset, bundle)
 
 
 def verify_native(bundle):
-    # Run in a child process so Windows releases both DLLs before cleanup.
+    # Use a child process so Windows releases the DLL before cleanup.
     with os.add_dll_directory(str(bundle)):
-        ctypes.CDLL(str(bundle / "vulkan-1.dll"))
         mpv = ctypes.CDLL(str(bundle / "libmpv-2.dll"))
         mpv.mpv_client_api_version.restype = ctypes.c_ulong
-        if mpv.mpv_client_api_version() >> 16 != 2:
-            raise RuntimeError("Expected libmpv API major 2")
+        if mpv.mpv_client_api_version() != (2 << 16 | 6):
+            raise RuntimeError("Expected libmpv API 2.6")
         for symbol in ("mpv_create", "mpv_initialize", "mpv_set_option_string",
                        "mpv_observe_property", "mpv_command_async", "mpv_wait_event",
                        "mpv_terminate_destroy", "mpv_render_context_create",

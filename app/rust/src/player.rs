@@ -22,6 +22,19 @@ const TRACKS: u64 = 11;
 const CHAPTERS: u64 = 12;
 const BUFFERED: u64 = 13;
 const SUB_ADD: u64 = 14;
+const ZOOM: u64 = 15;
+const FILL: u64 = 16;
+const PITCH: u64 = 17;
+const SUB_POSITION: u64 = 18;
+const SUB_SPEED: u64 = 19;
+const WIDTH: u64 = 20;
+const HEIGHT: u64 = 21;
+const FPS: u64 = 22;
+const DROPPED: u64 = 23;
+const AVSYNC: u64 = 24;
+const NORMALIZE: u64 = 26;
+const VERSION: u64 = 25;
+const STRING: c_int = 1;
 const FLAG: c_int = 3;
 const NODE: c_int = 6;
 
@@ -215,6 +228,18 @@ pub(crate) struct Controls {
     pub sub_scale: f64,
     pub tracks: Vec<Entry>,
     pub chapters: Vec<Entry>,
+    pub zoom: f64,
+    pub fill: f64,
+    pub pitch: bool,
+    pub normalize: bool,
+    pub sub_position: f64,
+    pub sub_speed: f64,
+    pub width: f64,
+    pub height: f64,
+    pub fps: f64,
+    pub dropped: f64,
+    pub avsync: f64,
+    pub version: String,
     pub buffered: f64,
 }
 
@@ -244,7 +269,15 @@ impl Player {
             renderer: None,
             pixels: Vec::new(),
             size: [0; 2],
-            controls: Controls { speed: 1., sub_scale: 1., volume: 100., ..Controls::default() },
+            controls: Controls {
+                sub_speed: 1.,
+                sub_position: 100.,
+                pitch: true,
+                speed: 1.,
+                sub_scale: 1.,
+                volume: 100.,
+                ..Controls::default()
+            },
         };
         player.subtitles.stream = url.to_string_lossy().into_owned();
         let raw = handle.as_ptr();
@@ -284,6 +317,18 @@ impl Player {
             (SUB_SCALE, c"sub-scale", DOUBLE),
             (TRACKS, c"track-list", NODE),
             (CHAPTERS, c"chapter-list", NODE),
+            (ZOOM, c"video-zoom", DOUBLE),
+            (FILL, c"panscan", DOUBLE),
+            (PITCH, c"audio-pitch-correction", FLAG),
+            (NORMALIZE, c"audio-normalize-downmix", FLAG),
+            (SUB_POSITION, c"sub-pos", DOUBLE),
+            (SUB_SPEED, c"sub-speed", DOUBLE),
+            (WIDTH, c"width", DOUBLE),
+            (HEIGHT, c"height", DOUBLE),
+            (FPS, c"container-fps", DOUBLE),
+            (DROPPED, c"frame-drop-count", DOUBLE),
+            (AVSYNC, c"avsync", DOUBLE),
+            (VERSION, c"mpv-version", STRING),
             (BUFFERED, c"demuxer-cache-time", DOUBLE),
         ] {
             // SAFETY: the property names are static and formats follow client.h.
@@ -486,9 +531,17 @@ impl Player {
                         if property.data.is_null() {
                             continue;
                         }
-                        if property.format == FLAG {
+                        if property.format == STRING && event.userdata == VERSION {
+                            // MPV_FORMAT_STRING stores a char ** valid for this event.
+                            let ptr = *property.data.cast::<*const c_char>();
+                            if !ptr.is_null() {
+                                self.controls.version = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                            }
+                        } else if property.format == FLAG {
                             let flag = *property.data.cast::<c_int>() != 0;
                             match event.userdata {
+                                PITCH => self.controls.pitch = flag,
+                                NORMALIZE => self.controls.normalize = flag,
                                 MUTE => self.controls.muted = flag,
                                 PAUSE => self.controls.paused = flag,
                                 _ => {}
@@ -508,6 +561,15 @@ impl Player {
                                 SUB_SCALE => self.controls.sub_scale = value,
                                 SUB_DELAY => self.controls.sub_delay = value,
                                 AUDIO_DELAY => self.controls.audio_delay = value,
+                                ZOOM => self.controls.zoom = value,
+                                FILL => self.controls.fill = value,
+                                SUB_POSITION => self.controls.sub_position = value,
+                                SUB_SPEED => self.controls.sub_speed = value,
+                                WIDTH => self.controls.width = value,
+                                HEIGHT => self.controls.height = value,
+                                FPS => self.controls.fps = value,
+                                DROPPED => self.controls.dropped = value,
+                                AVSYNC => self.controls.avsync = value,
                                 BUFFERED => self.controls.buffered = value,
                                 POSITION if value.is_finite() => self.playback.position = Some(value.max(0.0)),
                                 DURATION if value.is_finite() && value > 0.0 => self.playback.duration = Some(value),
@@ -596,6 +658,14 @@ mod tests {
         drop(file);
         p.set_volume(37.);
         p.set_speed(0.75);
+        p.set(c"video-zoom", 0.25);
+        p.set(c"panscan", 1);
+        p.set(c"sub-pos", 83);
+        p.set(c"sub-speed", 1.02);
+        p.set(c"audio-pitch-correction", "no");
+        p.set(c"audio-normalize-downmix", "yes");
+        p.set(c"audio-delay", 0.15);
+        p.set(c"sub-delay", -0.25);
         while !p.finished() {
             assert!(Instant::now() < deadline, "decoder timeout");
             if let Some(pixels) = p.render_frame([64, 48]) {
@@ -615,5 +685,11 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(selected, "{}", p.subtitles.message);
         assert!(decoded && observed && video_track);
+        let c = &p.controls;
+        assert!(!c.version.is_empty());
+        assert_eq!((c.width, c.height), (64., 48.));
+        assert!(c.normalize && !c.pitch && c.fill == 1. && c.sub_position == 83.);
+        assert!((c.zoom - 0.25).abs() < 0.001 && (c.sub_speed - 1.02).abs() < 0.001);
+        assert!((c.audio_delay - 0.15).abs() < 0.001 && (c.sub_delay + 0.25).abs() < 0.001);
     }
 }

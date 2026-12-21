@@ -4,7 +4,7 @@ Base [v0.8.4](https://github.com/AetherVoyager/couchmates/releases/tag/v0.8.4) a
 
 ## Run
 
-Use stable Rust 1.95 or newer and the platform build tools (including CMake for native dependencies). On Windows use an MSVC toolchain and copy the same trusted libmpv-2.dll used by the existing Windows build, plus its dependencies, beside the executable in target/debug. Linux development uses the system libmpv.so.2. Browsing does not require mpv.
+Use stable Rust 1.95 or newer and the platform build tools (including CMake for native dependencies). On Windows use an MSVC toolchain and copy the verified libmpv-2.dll from the [Rust preview package](rust-windows.md), beside the executable in target/debug. Linux development uses the system libmpv.so.2. Browsing does not require mpv.
 
 ```sh
 cargo run --locked -p couchmates-desktop
@@ -20,7 +20,7 @@ Use a test Hub account. Prefer HTTPS. A bare hostname defaults to HTTPS. Sign ou
 | --- | --- | --- |
 | Account | Login, config, logout, device revocation on 401, profile name and password, preview, upload and remove profile photos, sign out other devices | Secure session restoration, updater |
 | Browse | Genre filters, paged catalogs, supported provider search, title metadata, cast, episode seasons, account-scoped lists and progress | Cross-catalog discovery, full credit lists, Flutter preference migration, accessibility testing |
-| Playback | Embedded libmpv software frames up to 1080p, track selection, speed, volume, chapter navigation, buffered timeline, seek preview, subtitle scale and sync, Hub subtitle search, file matching, free OpenSubtitles fallback, local SRT/ASS drops, solo autoplay | Windows hardware decoding, HDR, refresh rate, header-dependent streams and media keys |
+| Playback | Embedded libmpv software frames up to 1080p, icon controls, fit/fill, zoom, sleep timer, playback stats, track selection, speed, pitch correction, downmix normalization, volume, chapter navigation, buffered timeline, seek preview, subtitle scale, position, speed and sync, Hub subtitle search, file matching, free OpenSubtitles fallback, local SRT/ASS drops, solo autoplay | Windows hardware decoding, HDR, refresh rate, header-dependent streams and media keys |
 | Social | Requests, joining and withdrawal, WebSocket chat with polling fallback, presence, Open Watch Party WebSocket sync, optional LiveKit voice and ducking | Direct voice, gain sliders, request alerts and upcoming releases, live multi-device verification |
 | Integration | Account-specific playback, language, poster and voice ducking settings, Trakt and Simkl linking and scrobbling, [Windows preview packaging](rust-windows.md) | Windows runner validation and hardware tests, detailed settings parity |
 

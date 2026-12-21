@@ -48,6 +48,7 @@ enum Update {
 }
 
 struct Playing {
+    overlay: transport::Overlay,
     item: Item,
     video: Video,
     player: Player,
@@ -658,6 +659,7 @@ impl Desktop {
                 let tracking =
                     report_for(&item, &video).map(|report| track(self.session.as_ref().unwrap().0.clone(), report));
                 self.playing = Some(Playing {
+                    overlay: Default::default(),
                     item,
                     video,
                     player,
@@ -711,7 +713,15 @@ impl Desktop {
                 .map(str::to_string)
                 .collect(),
         };
-        let stop = transport::show(ui, &mut p.player, &p.video.title, &self.session.as_ref().unwrap().0, request);
+        let stop = transport::show(
+            ui,
+            &mut p.player,
+            &mut p.overlay,
+            &mut self.preferences.autoplay,
+            &p.video.title,
+            &self.session.as_ref().unwrap().0,
+            request,
+        );
         let next = self
             .details
             .as_ref()
@@ -724,7 +734,12 @@ impl Desktop {
             });
         let manual_next = ui.input(|i| i.key_pressed(egui::Key::N)) && ui.ctx().memory(|m| m.focused().is_none());
         if let Some(video) = next
-            && (manual_next || (stop && self.preferences.autoplay && p.player.finished() && !p.player.failed()))
+            && (manual_next
+                || (stop
+                    && !p.overlay.timer_active()
+                    && self.preferences.autoplay
+                    && p.player.finished()
+                    && !p.player.failed()))
         {
             self.stop();
             self.start(ui.ctx(), async move {
