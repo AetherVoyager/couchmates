@@ -1,4 +1,4 @@
-//! Standalone native video window. All libmpv access stays on one thread.
+//! Embedded libmpv software renderer. All libmpv access stays on one thread.
 //! The interface uses seconds throughout. Poll finished() even while paused
 //! so that the native event queue is drained on window close.
 use libloading::Library;
@@ -11,6 +11,102 @@ const DOUBLE: c_int = 5;
 const LOAD: u64 = 1;
 const POSITION: u64 = 2;
 const DURATION: u64 = 3;
+const PAUSE: u64 = 4;
+const MUTE: u64 = 5;
+const VOLUME: u64 = 6;
+const SPEED: u64 = 7;
+const AUDIO_DELAY: u64 = 8;
+const SUB_DELAY: u64 = 9;
+const SUB_SCALE: u64 = 10;
+const TRACKS: u64 = 11;
+const CHAPTERS: u64 = 12;
+const BUFFERED: u64 = 13;
+const FLAG: c_int = 3;
+const NODE: c_int = 6;
+
+#[repr(C)]
+struct Param {
+    kind: c_int,
+    data: *mut c_void,
+}
+impl Param {
+    fn end() -> Self {
+        Self { kind: 0, data: ptr::null_mut() }
+    }
+    fn text(kind: c_int, text: &'static CStr) -> Self {
+        Self { kind, data: text.as_ptr().cast_mut().cast() }
+    }
+}
+
+#[repr(C)]
+union Value {
+    text: *const c_char,
+    list: *const List,
+    number: i64,
+    flag: c_int,
+    double: f64,
+}
+#[repr(C)]
+struct Node {
+    value: Value,
+    format: c_int,
+}
+#[repr(C)]
+struct List {
+    len: c_int,
+    values: *const Node,
+    keys: *const *const c_char,
+}
+
+/// Copy only the fields our menus need before mpv releases its event.
+///
+/// # Safety
+/// The supplied node must come from an active libmpv event. The backing lists
+/// and key/value pointers remain owned by mpv until the next wait_event.
+unsafe fn entries(root: &Node) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    // SAFETY: check every union discriminator before dereferencing. The API
+    // guarantees len valid entries for each array or map, with C string keys.
+    unsafe {
+        if root.format != 7 {
+            return entries;
+        }
+        let rows = &*root.value.list;
+        for i in 0..rows.len {
+            let row = &*rows.values.add(i as usize);
+            if row.format != 8 {
+                continue;
+            }
+            let map = &*row.value.list;
+            let mut e = Entry::default();
+            for j in 0..map.len as usize {
+                let key = CStr::from_ptr(*map.keys.add(j)).to_bytes();
+                let v = &*map.values.add(j);
+                match (key, v.format) {
+                    (b"id", 4) => e.id = v.value.number,
+                    (b"selected", FLAG) => e.selected = v.value.flag != 0,
+                    (b"time", DOUBLE) => e.time = v.value.double,
+                    (b"type", 1) => e.kind = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
+                    (b"lang", 1) => e.lang = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
+                    (b"title", 1) => e.title = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
+                    _ => {}
+                }
+            }
+            entries.push(e);
+        }
+    }
+    entries
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Entry {
+    pub id: i64,
+    pub selected: bool,
+    pub time: f64,
+    pub kind: String,
+    pub lang: String,
+    pub title: String,
+}
 
 // ABI from libmpv's include/mpv/client.h, API major 2.
 #[repr(C)]
@@ -36,6 +132,10 @@ struct Api {
     command: unsafe extern "C" fn(Handle, u64, *const *const c_char) -> c_int,
     wait: unsafe extern "C" fn(Handle, f64) -> *const Event,
     destroy: unsafe extern "C" fn(Handle),
+    create_renderer: unsafe extern "C" fn(*mut Handle, Handle, *mut Param) -> c_int,
+    update: unsafe extern "C" fn(Handle) -> u64,
+    render: unsafe extern "C" fn(Handle, *mut Param) -> c_int,
+    free_renderer: unsafe extern "C" fn(Handle),
     _lib: Library,
 }
 
@@ -68,6 +168,10 @@ impl Api {
                 command: *lib.get(c"mpv_command_async").map_err(missing)?,
                 wait: *lib.get(c"mpv_wait_event").map_err(missing)?,
                 destroy: *lib.get(c"mpv_terminate_destroy").map_err(missing)?,
+                create_renderer: *lib.get(c"mpv_render_context_create").map_err(missing)?,
+                update: *lib.get(c"mpv_render_context_update").map_err(missing)?,
+                render: *lib.get(c"mpv_render_context_render").map_err(missing)?,
+                free_renderer: *lib.get(c"mpv_render_context_free").map_err(missing)?,
                 _lib: lib,
             })
         }
@@ -91,7 +195,25 @@ fn stream_url(input: &str) -> Result<CString, String> {
     CString::new(url.as_str()).map_err(|_| invalid.into())
 }
 
+#[derive(Default)]
+pub(crate) struct Controls {
+    pub paused: bool,
+    pub muted: bool,
+    pub volume: f64,
+    pub speed: f64,
+    pub audio_delay: f64,
+    pub sub_delay: f64,
+    pub sub_scale: f64,
+    pub tracks: Vec<Entry>,
+    pub chapters: Vec<Entry>,
+    pub buffered: f64,
+}
+
 pub struct Player {
+    renderer: Option<NonNull<c_void>>,
+    pixels: Vec<u32>,
+    size: [usize; 2],
+    pub(crate) controls: Controls,
     api: &'static Api,
     handle: NonNull<c_void>,
     playback: Playback,
@@ -104,13 +226,20 @@ impl Player {
         let api = API.get_or_init(Api::load).as_ref().map_err(Clone::clone)?;
         // SAFETY: fresh handle, owned exclusively by Player from this point.
         let handle = NonNull::new(unsafe { (api.create)() }).ok_or("Could not create the player.")?;
-        let mut player = Self { api, handle, playback: Playback::default() };
+        let mut player = Self {
+            api,
+            handle,
+            playback: Playback::default(),
+            renderer: None,
+            pixels: Vec::new(),
+            size: [0; 2],
+            controls: Controls { speed: 1., sub_scale: 1., volume: 100., ..Controls::default() },
+        };
         let raw = handle.as_ptr();
         for (key, value) in [
-            (c"input-default-bindings", c"yes"),
-            (c"input-vo-keyboard", c"yes"),
-            (c"osc", c"yes"),
-            (c"hwdec", c"auto-safe"),
+            (c"vo", c"libmpv"),
+            (c"osc", c"no"),
+            (c"hwdec", c"no"),
             (c"tls-verify", c"yes"),
             (c"ytdl", c"no"),
             (c"title", c"Couchmates"),
@@ -124,9 +253,29 @@ impl Player {
         if unsafe { (api.initialize)(raw) } < 0 {
             return Err("Could not initialize video playback.".into());
         }
-        for (tag, name) in [(POSITION, c"time-pos"), (DURATION, c"duration")] {
-            // SAFETY: the property names are static and the requested format is MPV_FORMAT_DOUBLE.
-            if unsafe { (api.observe)(raw, tag, name.as_ptr(), DOUBLE) } < 0 {
+        let mut renderer = ptr::null_mut();
+        let mut params = [Param::text(1, c"sw"), Param::end()];
+        // SAFETY: the terminated list and output storage live through creation.
+        if unsafe { (api.create_renderer)(&mut renderer, raw, params.as_mut_ptr()) } < 0 || renderer.is_null() {
+            return Err("Could not initialize the embedded video renderer.".into());
+        }
+        player.renderer = NonNull::new(renderer);
+        for (tag, name, format) in [
+            (POSITION, c"time-pos", DOUBLE),
+            (DURATION, c"duration", DOUBLE),
+            (PAUSE, c"pause", FLAG),
+            (MUTE, c"mute", FLAG),
+            (VOLUME, c"volume", DOUBLE),
+            (SPEED, c"speed", DOUBLE),
+            (AUDIO_DELAY, c"audio-delay", DOUBLE),
+            (SUB_DELAY, c"sub-delay", DOUBLE),
+            (SUB_SCALE, c"sub-scale", DOUBLE),
+            (TRACKS, c"track-list", NODE),
+            (CHAPTERS, c"chapter-list", NODE),
+            (BUFFERED, c"demuxer-cache-time", DOUBLE),
+        ] {
+            // SAFETY: the property names are static and formats follow client.h.
+            if unsafe { (api.observe)(raw, tag, name.as_ptr(), format) } < 0 {
                 return Err("Could not monitor video playback.".into());
             }
         }
@@ -143,6 +292,76 @@ impl Player {
         unsafe { (self.api.command)(self.handle.as_ptr(), tag, argv.as_ptr()) >= 0 }
     }
 
+    /// RGB0 (four bytes per pixel). The final byte must be ignored.
+    /// Only redraw new frames or after a size change. Software output is
+    /// capped by the caller to keep memory traffic bounded on UHD screens.
+    pub(crate) fn render_frame(&mut self, size: [usize; 2]) -> Option<&[u32]> {
+        let ctx = self.renderer?.as_ptr();
+        let [w, h] = size;
+        if self.playback.ended || w == 0 || h == 0 || w > 1920 || h > 1920 {
+            return None;
+        }
+        // SAFETY: the context is live, and all render calls are serialized on
+        // the owning thread. Advanced control is disabled, so polling is OK.
+        let changed = unsafe { (self.api.update)(ctx) } & 1 != 0;
+        if !changed && size == self.size {
+            return None;
+        }
+        self.size = size;
+        self.pixels.resize(w * h, 0);
+        let mut dims = [w as c_int, h as c_int];
+        let mut stride = w * 4;
+        let mut block: c_int = 0;
+        let mut params = [
+            Param { kind: 17, data: dims.as_mut_ptr().cast() },
+            Param::text(18, c"rgb0"),
+            Param { kind: 19, data: ptr::from_mut(&mut stride).cast() },
+            Param { kind: 20, data: self.pixels.as_mut_ptr().cast() },
+            Param { kind: 12, data: ptr::from_mut(&mut block).cast() },
+            Param::end(),
+        ];
+        // SAFETY: u32 storage has four-byte alignment and exactly stride*h
+        // writable bytes. All parameter storage remains valid for render().
+        if unsafe { (self.api.render)(ctx, params.as_mut_ptr()) } < 0 {
+            self.playback.failed = true;
+            self.playback.ended = true;
+            return None;
+        }
+        Some(&self.pixels)
+    }
+
+    pub(crate) fn set(&mut self, property: &CStr, value: impl ToString) {
+        if let Ok(value) = CString::new(value.to_string()) {
+            self.send(0, &[c"set", property, &value]);
+        }
+    }
+
+    pub(crate) fn toggle_mute(&mut self) {
+        self.send(0, &[c"cycle", c"mute"]);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.controls.paused
+    }
+    pub fn set_paused(&mut self, paused: bool) {
+        self.set(c"pause", if paused { "yes" } else { "no" });
+    }
+    pub fn volume(&self) -> f64 {
+        self.controls.volume
+    }
+    pub fn set_volume(&mut self, volume: f64) {
+        if volume.is_finite() {
+            self.set(c"volume", volume.clamp(0., 100.));
+        }
+    }
+    pub fn speed(&self) -> f64 {
+        self.controls.speed
+    }
+    pub fn set_speed(&mut self, speed: f64) {
+        if speed.is_finite() {
+            self.set(c"speed", speed.clamp(0.1, 4.));
+        }
+    }
     pub fn toggle_pause(&mut self) {
         self.send(0, &[c"cycle", c"pause"]);
     }
@@ -199,9 +418,32 @@ impl Player {
                     }
                     22 if !event.data.is_null() => {
                         let property = &*event.data.cast::<Property>();
-                        if property.format == DOUBLE && !property.data.is_null() {
+                        if property.data.is_null() {
+                            continue;
+                        }
+                        if property.format == FLAG {
+                            let flag = *property.data.cast::<c_int>() != 0;
+                            match event.userdata {
+                                MUTE => self.controls.muted = flag,
+                                PAUSE => self.controls.paused = flag,
+                                _ => {}
+                            }
+                        } else if property.format == NODE {
+                            let list = entries(&*property.data.cast::<Node>());
+                            match event.userdata {
+                                TRACKS => self.controls.tracks = list,
+                                CHAPTERS => self.controls.chapters = list,
+                                _ => {}
+                            }
+                        } else if property.format == DOUBLE {
                             let value = *property.data.cast::<f64>();
                             match event.userdata {
+                                VOLUME => self.controls.volume = value,
+                                SPEED => self.controls.speed = value,
+                                SUB_SCALE => self.controls.sub_scale = value,
+                                SUB_DELAY => self.controls.sub_delay = value,
+                                AUDIO_DELAY => self.controls.audio_delay = value,
+                                BUFFERED => self.controls.buffered = value,
                                 POSITION if value.is_finite() => self.playback.position = Some(value.max(0.0)),
                                 DURATION if value.is_finite() && value > 0.0 => self.playback.duration = Some(value),
                                 _ => {}
@@ -218,7 +460,12 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         // SAFETY: sole owner, no callbacks, valid even on initialization failure.
-        unsafe { (self.api.destroy)(self.handle.as_ptr()) };
+        unsafe {
+            if let Some(renderer) = self.renderer.take() {
+                (self.api.free_renderer)(renderer.as_ptr());
+            }
+            (self.api.destroy)(self.handle.as_ptr());
+        }
     }
 }
 
@@ -237,5 +484,53 @@ mod tests {
     fn preserves_signed_stream_parameters() {
         let url = "https://example.org/movie?key=a%2Fb&sig=A+B=";
         assert_eq!(stream_url(url).unwrap().as_bytes(), url.as_bytes());
+    }
+
+    #[test]
+    #[ignore = "Requires the libmpv 2 shared library. No display or external media needed."]
+    fn embedded_video_decodes_and_reports_changes() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+            time::{Duration, Instant},
+        };
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sample.y4m", socket.local_addr().unwrap());
+        // One second of neutral gray 4:2:0 frames. Use an in-memory local
+        // server to exercise the same HTTP transport as a real catalog.
+        let server = thread::spawn(move || {
+            let (mut conn, _) = socket.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut buf = [0; 4096];
+            assert!(conn.read(&mut buf).unwrap() > 0);
+            let mut video = b"YUV4MPEG2 W64 H48 F10:1 Ip A1:1 C420jpeg\n".to_vec();
+            for _ in 0..10 {
+                video.extend_from_slice(b"FRAME\n");
+                video.extend_from_slice(&[128; 64 * 48 * 3 / 2]);
+            }
+            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",video.len()).unwrap();
+            conn.write_all(&video).unwrap();
+        });
+        let mut p = Player::open(&url).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut decoded = false;
+        let mut observed = false;
+        let mut video_track = false;
+        p.set_volume(37.);
+        p.set_speed(0.75);
+        while !p.finished() {
+            assert!(Instant::now() < deadline, "decoder timeout");
+            if let Some(pixels) = p.render_frame([64, 48]) {
+                let [r, g, b, _] = pixels[24 * 64 + 32].to_ne_bytes();
+                decoded |= [r, g, b].iter().all(|v| (110..150).contains(v));
+            }
+            observed |= (p.volume() - 37.).abs() < 0.01 && (p.speed() - 0.75).abs() < 0.01;
+            video_track |= p.controls.tracks.iter().any(|track| track.kind == "video");
+            thread::sleep(Duration::from_millis(10));
+        }
+        server.join().unwrap();
+        assert!(!p.failed());
+        assert!(decoded && observed && video_track);
     }
 }

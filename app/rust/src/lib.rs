@@ -1,5 +1,10 @@
 pub mod art;
 pub mod catalog;
+pub mod community;
 pub mod history;
 pub mod hub;
 pub mod player;
+pub mod room;
+pub mod storage;
+pub mod transport;
+pub mod voice;

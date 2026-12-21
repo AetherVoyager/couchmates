@@ -1,11 +1,14 @@
-//! Session history follows app/core/lib/src/library/progress.dart. Keep the latest
+//! Watch history follows app/core/lib/src/library/progress.dart. Keep the latest
 //! episode per show on Home even if an older episode is still resumable.
+use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
+#[derive(Serialize, Deserialize)]
 pub struct History<T> {
     entries: VecDeque<Entry<T>>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Entry<T> {
     title: String,
     video: String,
@@ -34,6 +37,19 @@ impl<T> History<T> {
         self.entries.push_front(Entry { title: title.to_owned(), video: video.to_owned(), position, duration, item });
         self.entries.truncate(200);
     }
+    pub fn watched(&self, video: &str) -> bool {
+        self.entries.iter().any(|e| e.video == video && e.position / e.duration >= 0.92)
+    }
+    pub fn forget(&mut self, video: &str) {
+        self.entries.retain(|e| e.video != video);
+    }
+    pub(crate) fn try_map<U>(&self, mut transform: impl FnMut(&T) -> Result<U, String>) -> Result<History<U>, String> {
+        let mut output = History::default();
+        for e in self.entries.iter().take(200).rev() {
+            output.save(&e.title, &e.video, transform(&e.item)?, e.position, e.duration);
+        }
+        Ok(output)
+    }
     pub fn resume(&self, video: &str) -> Option<f64> {
         self.entries.iter().find(|e| e.video == video && e.resumable()).map(|e| e.position)
     }
@@ -58,6 +74,10 @@ mod tests {
         assert_eq!(h.continuing().copied().collect::<Vec<_>>(), ["movie"]);
         assert_eq!(h.resume("s1"), Some(60.));
         assert_eq!(h.resume("s2"), None);
+        assert!(h.watched("s2"));
+        h.forget("s2");
+        assert!(!h.watched("s2"));
+        assert_eq!(h.continuing().copied().collect::<Vec<_>>(), ["movie", "one"]);
     }
     #[test]
     fn bounded_and_ignores_unknown_duration() {

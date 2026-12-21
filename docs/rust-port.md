@@ -12,19 +12,19 @@ cargo test --locked -p couchmates-desktop -p couchmates-core
 cargo fmt -p couchmates-desktop --check
 ```
 
-Use a test Hub account. Prefer HTTPS. A bare hostname defaults to HTTPS. Sign out before closing the app to revoke the device. Session tokens, My list and Continue watching are memory-only. The app does not import, edit or delete Flutter preferences.
+Use a test Hub account. Prefer HTTPS. A bare hostname defaults to HTTPS. Sign out before closing the app to revoke the device. Session tokens are memory-only. My list and Continue watching are stored per Hub and user under the local data directory. Signed media URLs stay in memory. The app does not import, edit or delete Flutter preferences.
 
 ## Checkpoint
 
 | Area | Available on this branch | Remaining work |
 | --- | --- | --- |
-| Account | Login, config, device list, logout, typed Hub JSON requests using the shared API | Revocation handling, secure persistence and migration, profile editing, device actions, photos and updates |
-| Browse | Home shelves across providers, supported catalog searches, bounded background artwork, title and episode selection, My list, Continue watching | Pagination, full metadata and cast, provider merging, global title search, requests and alerts, durable lists, accessibility and directional focus tests |
-| Playback | Direct HTTP(S) versions, standalone libmpv window, pause, relative skips, scrubber and session resume | Embedded Windows video, v0.8.4 overlays and settings, tracks, chapters, subtitle search, header-dependent streams, media keys, autoplay, HDR and refresh switching |
-| Social | Read requests and view devices. Hub client exposes JSON calls for social features | Chat UI and WebSocket, presence, friends, watch relay sync, LiveKit and direct voice, microphone and ducking controls |
-| Integration | Rust workspace target alongside Flutter | Settings, Trakt and Simkl scrobbling, Windows packaging and CI, accessibility, performance and two-client parity tests |
+| Account | Login, config, logout, device revocation on 401, profile name and password, remove photo, sign out other devices | Secure session restoration, photo upload, updater |
+| Browse | Genre filters, paged catalogs, supported provider search, title metadata, cast, episode seasons, account-scoped lists and progress | Cross-catalog discovery, full credit lists, Flutter preference migration, accessibility testing |
+| Playback | Embedded libmpv software frames up to 1080p, track selection, speed, volume, chapter navigation, buffered timeline, seek preview, subtitle scale and sync | Windows hardware decoding, HDR, refresh rate, online subtitles, header-dependent streams, media keys, autoplay |
+| Social | Requests, joining and withdrawal, public and direct chat polling, presence, Open Watch Party WebSocket sync, optional LiveKit voice and ducking | Chat WebSocket, direct voice, gain sliders, request alerts and upcoming releases, live multi-device verification |
+| Integration | Trakt and Simkl linking and scrobbling, [Windows preview packaging](rust-windows.md) | Windows runner validation and hardware tests, detailed settings parity |
 
-**Resume here.** Verify the Windows video composition approach described in the research before committing to an embedded renderer. Keep playback commands independent of screen rendering. Exercise resize, multiple monitors, fullscreen exit, overlay focus, SDR and HDR with the shipped DLL. In parallel, migrate account-scoped progress and list storage with round-trip fixtures from the Dart implementation, and invalidate stale sessions on HTTP 401. Keep the current release path until parity is verified. Record each tested milestone here and commit only to the port branch.
+**Resume here.** Finish outstanding feature and device tests before replacing the Flutter release path. Keep port commits on rust-port. The optional LiveKit client needs a native WebRTC build. The default build leaves voice disabled. The preview workflow has no release step.
 
 ## Native smoke test
 
@@ -40,3 +40,8 @@ In the checkout run `cargo test -p couchmates-desktop --test playback -- --ignor
 ## Verification • 20 December 2026
 
 The locked Linux debug build and formatting check passed. Six shared-core tests and seventeen desktop tests passed, including simulated Hub and catalog responses, password masking and cancellation. The separate loopback audio test passed with libmpv 0.40.0 and dummy audio. A Linux Xvfb smoke test opened the sign-in screen. A separate player harness opened a generated H.264 clip with software rendering, paused, sought, resumed and handled EOF and a missing file. No production account, Windows build of the Rust client, hardware video path or real two-person room was exercised.
+
+
+## Verification • 21 December 2026
+
+After the interrupted build resumed, the Linux locked test run passed 38 tests. The separate native audio and embedded video tests passed with libmpv 0.40.0. Local tests covered a relay handshake, status and exit, isolated account stores, invalidated devices and catalog pages. A private Xvfb display and fixture server exercised sign-in through Home and title details. No user account was used. The optional LiveKit Rust code was checked with native C++ compilation skipped. Actual microphone, WebRTC server behavior, Windows hardware and two-device synchronization remain unverified.

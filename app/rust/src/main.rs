@@ -1,15 +1,21 @@
-use couchmates_core::api::{AppConfig, MediaRequests, Profile};
+use couchmates_core::api::{AppConfig, MediaRequestCreate, NowWatching, PresenceUpdate, ScrobbleRequest};
 use couchmates_desktop::{
     art::Art,
     catalog::{self, Item, Row, Stream, Video},
+    community::Community,
     history::History,
     hub::Hub,
     player::Player,
+    room::Room,
+    storage::Store,
+    transport,
+    voice::Voice,
 };
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui, vec2};
 use std::{future::Future, time::Duration};
 use tokio::sync::oneshot;
 
+mod design;
 const BASE: Color32 = Color32::from_rgb(16, 19, 26);
 const ACCENT: Color32 = Color32::from_rgb(255, 190, 100);
 
@@ -24,6 +30,7 @@ fn main() -> eframe::Result {
         "Couchmates",
         options,
         Box::new(|cc| {
+            design::fonts(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             Ok(Box::new(Desktop::default()))
         }),
@@ -35,8 +42,8 @@ enum Update {
     Browse(Vec<Row>),
     Videos(Item, Vec<Video>),
     Versions(Video, Vec<Stream>),
-    Requests(MediaRequests),
-    Profile(Profile),
+    Page(usize, Row),
+    Requested,
 }
 
 struct Playing {
@@ -44,7 +51,10 @@ struct Playing {
     video: Video,
     player: Player,
     resume: Option<f64>,
-    preview: Option<f64>,
+    last_sample: Option<std::time::Instant>,
+    last_save: std::time::Instant,
+    tracking: Option<tokio::sync::watch::Sender<ScrobbleRequest>>,
+    ducked: Option<f64>,
 }
 #[derive(Default)]
 struct Desktop {
@@ -60,8 +70,20 @@ struct Desktop {
     listing_saved: bool,
     details: Option<(Item, Vec<Video>)>,
     versions: Option<(Video, Vec<Stream>)>,
-    requests: Option<MediaRequests>,
-    profile: Option<Profile>,
+    page: &'static str,
+    community: Community,
+    store: Option<Store>,
+    voice: Voice,
+    room: Room,
+    party_panel: bool,
+    voice_code: Option<String>,
+    guest: Option<oneshot::Receiver<GuestResult>>,
+    notice: Option<String>,
+    featured: usize,
+    focus_search: bool,
+    season: Option<u64>,
+    compact: bool,
+    selected_row: Option<usize>,
     art: Art,
     playing: Option<Playing>,
     history: History<Item>,
@@ -86,8 +108,10 @@ impl Desktop {
     fn clear_page(&mut self) {
         self.task = None;
         self.error = None;
-        self.requests = None;
-        self.profile = None;
+        self.page = "Home";
+        self.selected_row = None;
+        self.notice = None;
+        self.featured = 0;
         self.details = None;
         self.versions = None;
         self.listing_saved = false;
@@ -97,6 +121,9 @@ impl Desktop {
         self.clear_page();
         let config = self.session.as_ref().unwrap().1.clone();
         self.searching = !query.trim().is_empty();
+        if self.searching {
+            self.page = "Search";
+        }
         self.query = query.clone();
         self.rows.clear();
         self.start(ctx, async move {
@@ -120,318 +147,692 @@ impl Desktop {
         match result {
             Err(e) => self.error = Some(e),
             Ok(Update::SignedIn(hub, config)) => {
+                match Store::open(&self.address, &config) {
+                    Ok((store, saved, history)) => {
+                        self.store = Some(store);
+                        self.saved = saved;
+                        self.history = history;
+                    }
+                    Err(e) => self.notice = Some(e),
+                }
                 self.session = Some((hub, config));
+                let warning = self.notice.take();
                 self.browse(ctx, String::new());
+                self.notice = warning;
             }
-            Ok(Update::Browse(rows)) => self.rows = rows,
-            Ok(Update::Videos(item, videos)) => self.details = Some((item, videos)),
+            Ok(Update::Browse(rows)) => {
+                for saved in &mut self.saved {
+                    if let Some(current) =
+                        rows.iter().flat_map(|r| &r.items).find(|i| i.kind == saved.kind && i.id == saved.id)
+                    {
+                        *saved = current.clone();
+                    }
+                }
+                self.rows = rows
+            }
+            Ok(Update::Videos(item, videos)) => {
+                self.season = videos.first().and_then(|v| v.season);
+                self.details = Some((item, videos));
+            }
             Ok(Update::Versions(video, streams)) => self.versions = Some((video, streams)),
-            Ok(Update::Requests(board)) => self.requests = Some(board),
-            Ok(Update::Profile(profile)) => self.profile = Some(profile),
+            Ok(Update::Page(i, row)) => {
+                if let Some(slot) = self.rows.get_mut(i) {
+                    *slot = row
+                }
+            }
+            Ok(Update::Requested) => {
+                self.community.refresh_requests();
+                self.notice = Some("Request sent. Check Requests for updates.".into());
+            }
         }
     }
 
     fn login(&mut self, ui: &mut Ui) {
-        ui.add_space(((ui.available_height() - 390.) * 0.42).max(0.));
-        ui.vertical_centered(|ui| {
-            ui.set_max_width(360.);
-            ui.heading(RichText::new("Couchmates").size(34.).color(ACCENT));
-            ui.label("Sign in to your Hub");
-            ui.add_space(12.);
-            ui.add_enabled_ui(self.task.is_none(), |ui| {
-                for (name, field, secret) in [
-                    ("Hub address", &mut self.address, false),
-                    ("Username", &mut self.username, false),
-                    ("Password", &mut self.password, true),
-                ] {
-                    let label = ui.label(name);
-                    ui.add_sized(
-                        [340., 36.],
-                        egui::TextEdit::singleline(field).password(secret).hint_text(if name == "Hub address" {
-                            "https://hub.example.com"
-                        } else {
-                            ""
-                        }),
-                    )
-                    .labelled_by(label.id);
-                }
-                ui.add_space(10.);
-                if (ui
-                    .add_sized(
-                        [340., 40.],
-                        egui::Button::new(RichText::new("Sign in").strong().color(BASE)).fill(ACCENT),
-                    )
-                    .clicked()
-                    || (ui.is_enabled() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
-                    && self.task.is_none()
-                {
-                    let (addr, user, password) =
-                        (self.address.clone(), self.username.trim().to_owned(), std::mem::take(&mut self.password));
-                    self.start(ui.ctx(), async move {
-                        let hub = Hub::login(&addr, &user, &password).await?;
-                        drop(password);
-                        match hub.config().await {
-                            Ok(config) => Ok(Update::SignedIn(hub, Box::new(config))),
-                            Err(e) => {
-                                let _ = hub.logout().await;
-                                Err(e)
-                            }
-                        }
+        let r = ui.available_rect_before_wrap();
+        let wide = r.width() >= 810.;
+        let mut form = r;
+        if wide {
+            form.min.x += r.width() * 0.54;
+            let art = egui::Rect::from_min_max(r.min, egui::pos2(form.min.x, r.bottom()));
+            design::landscape(ui, art);
+            let logo = art.min + vec2(54., 50.);
+            design::mark(ui.painter(), logo, 48.);
+            ui.painter().text(
+                logo + vec2(32., -1.),
+                egui::Align2::LEFT_CENTER,
+                "Couchmates",
+                design::title(25.),
+                egui::Color32::WHITE,
+            );
+            ui.painter().text(
+                art.left_bottom() + vec2(38., -32.),
+                egui::Align2::LEFT_BOTTOM,
+                "Movie night, together.",
+                design::title((art.width() * 0.063).min(56.)),
+                Color32::from_rgb(255, 237, 211),
+            );
+        }
+        let width = (form.width() - 68.).clamp(250., 365.);
+        form.min.x = form.center().x - width / 2.;
+        form.max.x = form.left() + width;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(form), |ui| {
+            ScrollArea::vertical().show(ui, |ui| {
+                ui.set_width(width);
+                ui.add_space(((form.height() - 425.) * 0.46).max(10.));
+                if !wide {
+                    ui.horizontal(|ui| {
+                        let (icon, _) = ui.allocate_exact_size(vec2(39., 39.), egui::Sense::hover());
+                        design::mark(ui.painter(), icon.center(), 40.);
+                        ui.label(RichText::new("Couchmates").font(design::title(23.)));
                     });
                 }
-            });
-        });
-    }
-
-    fn navigation(&mut self, ui: &mut Ui) {
-        let hub = self.session.as_ref().unwrap().0.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(RichText::new("Couchmates").color(ACCENT));
-            if ui.button("Home").clicked() {
-                self.browse(ui.ctx(), String::new())
-            }
-            if ui.button("My list").clicked() {
-                self.clear_page();
-                self.listing_saved = true
-            }
-            if ui.button("Requests").clicked() {
-                self.clear_page();
-                let hub = hub.clone();
-                self.start(ui.ctx(), async move { hub.requests().await.map(Update::Requests) });
-            }
-            if ui.button("Profile").clicked() {
-                self.clear_page();
-                let hub = hub.clone();
-                self.start(ui.ctx(), async move { hub.profile().await.map(Update::Profile) });
-            }
-            if ui.button("Sign out").clicked() {
-                *self = Self { address: self.address.clone(), ..Default::default() };
-                tokio::spawn(async move {
-                    let _ = hub.logout().await;
-                });
-            }
-        });
-        if self.session.is_none() {
-            return;
-        }
-        ui.horizontal(|ui| {
-            let input =
-                ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Movies and shows").desired_width(260.));
-            if ui.button("Search").clicked() || input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.browse(ui.ctx(), self.query.clone());
-            }
-        });
-        ui.separator();
-    }
-
-    fn library(&mut self, ui: &mut Ui) {
-        let mut selected = None;
-        let saved;
-        let mut shelves: Vec<&Row> = Vec::new();
-        let continuing = Row { title: "Continue watching".into(), items: self.history.continuing().cloned().collect() };
-        if !self.searching && !self.listing_saved && !continuing.items.is_empty() {
-            shelves.push(&continuing);
-        }
-        let rows = if self.listing_saved {
-            saved = vec![Row { title: "My list · this session".into(), items: self.saved.clone() }];
-            &saved
-        } else {
-            &self.rows
-        };
-        if let Some(item) = rows.iter().flat_map(|r| &r.items).next() {
-            if hero(ui, &mut self.art, item, true) {
-                selected = Some(item.clone())
-            }
-        } else if self.task.is_none() && self.error.is_none() {
-            ui.label(if self.listing_saved {
-                "Open a title to add it to your list for this session."
-            } else {
-                "No titles found."
-            });
-        }
-        shelves.extend(rows);
-        for (index, row) in shelves.into_iter().enumerate() {
-            ui.add_space(12.);
-            ui.heading(&row.title);
-            ScrollArea::horizontal().id_salt(("shelf", index)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for item in &row.items {
-                        ui.allocate_ui_with_layout(vec2(142., 244.), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_width(142.);
-                            let (rect, response) = ui.allocate_exact_size(vec2(142., 206.), egui::Sense::click());
-                            if ui.is_rect_visible(rect) {
-                                ui.painter().rect_filled(rect, 6., Color32::from_rgb(35, 40, 53));
-                                if let Some(url) = &item.poster {
-                                    self.art.paint(ui, rect, url, false)
+                ui.label(RichText::new("Welcome back").font(design::title(38.)));
+                ui.label(RichText::new("Sign in with your Hub account.").color(Color32::from_gray(181)));
+                ui.add_space(15.);
+                ui.add_enabled_ui(self.task.is_none(), |ui| {
+                    for (name, field, secret, hint) in [
+                        ("Hub address", &mut self.address, false, "https://hub.example.com"),
+                        ("Username", &mut self.username, false, ""),
+                        ("Password", &mut self.password, true, ""),
+                    ] {
+                        let label = ui.label(RichText::new(name).size(15.));
+                        let field = ui
+                            .add_sized(
+                                [width, 34.],
+                                egui::TextEdit::singleline(field)
+                                    .password(secret)
+                                    .hint_text(hint)
+                                    .frame(egui::Frame::NONE),
+                            )
+                            .labelled_by(label.id);
+                        let color = if field.has_focus() { ACCENT } else { Color32::from_gray(97) };
+                        ui.painter().line_segment([field.rect.left_bottom(), field.rect.right_bottom()], (1., color));
+                        ui.add_space(3.);
+                    }
+                    ui.add_space(6.);
+                    let submit = ui.add_sized(
+                        [width, 46.],
+                        egui::Button::new(
+                            RichText::new(if self.task.is_some() { "Signing in…" } else { "Sign in" })
+                                .color(BASE)
+                                .font(design::title(17.)),
+                        )
+                        .fill(ACCENT),
+                    );
+                    if self.task.is_none() && (submit.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        if self.address.trim().is_empty() || self.username.trim().is_empty() || self.password.is_empty()
+                        {
+                            self.error = Some("Enter your Hub address, username and password.".into());
+                            return;
+                        }
+                        let (addr, user, password) =
+                            (self.address.clone(), self.username.trim().to_owned(), std::mem::take(&mut self.password));
+                        self.start(ui.ctx(), async move {
+                            let hub = Hub::login(&addr, &user, &password).await?;
+                            drop(password);
+                            match hub.config().await {
+                                Ok(config) => Ok(Update::SignedIn(hub, Box::new(config))),
+                                Err(e) => {
+                                    let _ = hub.logout().await;
+                                    Err(e)
                                 }
-                                if response.hovered() || response.has_focus() {
-                                    ui.painter().rect_stroke(rect, 6., (2., ACCENT), egui::StrokeKind::Inside);
-                                }
-                            }
-                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &item.name));
-                            if ui.add(egui::Label::new(&item.name).truncate().sense(egui::Sense::click())).clicked()
-                                || response.clicked()
-                            {
-                                selected = Some(item.clone())
                             }
                         });
                     }
                 });
+                if let Some(error) = &self.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+            });
+        });
+    }
+    fn persist(&mut self) {
+        if let Some(store) = &self.store
+            && let Err(e) = store.save(&self.saved, &self.history)
+        {
+            self.error = Some(e);
+        }
+    }
+    fn logout(&mut self, expired: bool) {
+        self.stop();
+        if let Some((hub, _)) = self.session.take()
+            && !expired
+        {
+            tokio::spawn(async move {
+                let _ = hub.presence(&PresenceUpdate { watching: None, leaving: true }).await;
+                let _ = hub.logout().await;
+            });
+        }
+        *self = Self { address: self.address.clone(), ..Default::default() };
+        if expired {
+            self.error = Some("This device was signed out. Sign in again.".into());
+        }
+    }
+
+    fn navigation(&mut self, ui: &mut Ui, small: bool) {
+        let (icon, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), egui::Sense::click());
+        design::mark(ui.painter(), icon.left_center() + vec2(20., 0.), 42.);
+        if !small {
+            ui.painter().text(
+                icon.left_center() + vec2(45., 0.),
+                egui::Align2::LEFT_CENTER,
+                "Couchmates",
+                design::title(20.),
+                Color32::WHITE,
+            );
+        }
+        if hit.on_hover_text("Toggle sidebar").clicked() {
+            self.compact = !self.compact
+        }
+        ui.add_space(17.);
+        ScrollArea::vertical().id_salt("nav").show(ui, |ui| {
+            for page in
+                ["Home", "Search", "My list", "Requests", "Watch together", "Chat", "Trackers", "Profile", "Sign out"]
+            {
+                if matches!(page, "Watch together" | "Trackers" | "Sign out") {
+                    ui.add_space(8.);
+                    ui.separator();
+                    ui.add_space(8.);
+                }
+                if design::navigation(ui, page, page == self.page, small) {
+                    self.clear_page();
+                    self.page = page;
+                    match page {
+                        "Home" => self.browse(ui.ctx(), String::new()),
+                        "Search" => {
+                            self.focus_search = true;
+                            self.query.clear();
+                            self.rows.clear();
+                            self.searching = true;
+                        }
+                        "My list" => self.listing_saved = true,
+                        "Sign out" => self.logout(false),
+                        _ => {}
+                    }
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+    }
+
+    fn library(&mut self, ui: &mut Ui) {
+        let mut selected = None;
+        let mut change = None;
+        if self.page == "Search" {
+            ui.horizontal(|ui| {
+                let input = ui.add_sized(
+                    [ui.available_width() - 105., 40.],
+                    egui::TextEdit::singleline(&mut self.query).hint_text("Search movies and shows"),
+                );
+                if self.focus_search {
+                    input.request_focus();
+                    self.focus_search = false;
+                }
+                if ui.button("Search").clicked()
+                    || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    self.browse(ui.ctx(), self.query.clone());
+                }
+            });
+        }
+        if let Some(i) = self.selected_row
+            && let Some(row) = self.rows.get(i)
+        {
+            if ui.button("←   Back").clicked() {
+                self.selected_row = None;
+            }
+            ui.heading(&row.title);
+            ui.horizontal_wrapped(|ui| {
+                for genre in std::iter::once(None).chain(row.genres.iter().map(Some)) {
+                    if ui
+                        .selectable_label(row.genre.as_ref() == genre, genre.map_or("All genres", String::as_str))
+                        .clicked()
+                    {
+                        change = Some((i, row.clone(), Some(genre.cloned())));
+                    }
+                }
+            });
+            let cols = (ui.available_width() / 158.).floor().max(2.) as usize;
+            for group in row.items.chunks(cols) {
+                ui.horizontal(|ui| {
+                    for item in group {
+                        if poster(ui, &mut self.art, item) {
+                            selected = Some(item.clone());
+                        }
+                    }
+                });
+            }
+            if row.has_more && ui.button("Load more").clicked() {
+                change = Some((i, row.clone(), None));
+            }
+        } else {
+            let continuing = Row::local(
+                "Continue watching",
+                self.history
+                    .continuing()
+                    .map(|item| {
+                        self.rows
+                            .iter()
+                            .flat_map(|r| &r.items)
+                            .find(|i| i.kind == item.kind && i.id == item.id)
+                            .unwrap_or(item)
+                            .clone()
+                    })
+                    .collect(),
+            );
+            let saved = Row::local("My list", self.saved.clone());
+            let mut shelves = Vec::new();
+            if self.listing_saved {
+                ui.heading("My list");
+            }
+            if !self.listing_saved && !self.searching && !continuing.items.is_empty() {
+                shelves.push((None, &continuing));
+            }
+            if self.listing_saved || (!self.searching && !saved.items.is_empty()) {
+                shelves.push((None, &saved));
+            }
+            if !self.listing_saved {
+                shelves.extend(self.rows.iter().enumerate().map(|(i, r)| (Some(i), r)));
+            }
+            if !self.searching && !self.listing_saved {
+                let choices: Vec<_> =
+                    self.rows.iter().flat_map(|r| &r.items).filter(|i| i.background.is_some()).take(6).collect();
+                if let Some(item) = choices
+                    .get(self.featured % choices.len().max(1))
+                    .copied()
+                    .or_else(|| self.rows.iter().flat_map(|r| &r.items).next())
+                {
+                    if hero(ui, &mut self.art, item, Some((&mut self.featured, choices.len()))) {
+                        selected = Some(item.clone());
+                    }
+                }
+            }
+            if shelves.iter().all(|(_, r)| r.items.is_empty()) && self.task.is_none() && self.error.is_none() {
+                ui.label(if self.listing_saved {
+                    "Open a title and add it to My list."
+                } else if self.query.is_empty() && self.searching {
+                    "Enter a title to search your catalogs."
+                } else {
+                    "No titles found."
+                });
+            }
+            for (idx, row) in shelves {
+                ui.add_space(18.);
+                ui.horizontal(|ui| {
+                    if !self.listing_saved {
+                        ui.heading(&row.title);
+                    }
+                    if let Some(i) = idx
+                        && ui.button("Explore all   →").clicked()
+                    {
+                        self.selected_row = Some(i);
+                    }
+                });
+                ScrollArea::horizontal().id_salt(("shelf", idx, &row.title)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for item in &row.items {
+                            if poster(ui, &mut self.art, item) {
+                                selected = Some(item.clone());
+                            }
+                        }
+                    });
+                });
+            }
+        }
+        if let Some((i, row, filter)) = change {
+            self.start(ui.ctx(), async move {
+                let r = match filter {
+                    Some(genre) => row.filter(genre.as_deref()).await?,
+                    None => row.more().await?,
+                };
+                Ok(Update::Page(i, r))
             });
         }
         if let Some(item) = selected {
             self.start(ui.ctx(), async move {
-                let videos = item.details().await?;
+                let (item, videos) = item.full_details().await?;
                 Ok(Update::Videos(item, videos))
-            })
+            });
         }
     }
 
     fn title(&mut self, ui: &mut Ui) {
-        if ui.button("Back").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.task = None;
-            self.error = None;
-            if self.versions.take().is_none() {
-                self.details = None
-            }
+        if ui.button("←   Back").clicked() {
+            self.back(ui.ctx());
             return;
         }
         let (item, videos) = self.details.as_ref().unwrap();
-        hero(ui, &mut self.art, item, false);
+        hero(ui, &mut self.art, item, None);
+        let mut dirty = false;
+        let mut play = None;
+        let mut request = None;
+        let mut find = None;
+        if !item.description.is_empty() {
+            ui.label(&item.description);
+        }
+        if !item.cast.is_empty() {
+            ui.weak(format!("Cast    {}", item.cast.join("   ·   ")));
+        }
         let index = self.saved.iter().position(|s| s.id == item.id && s.kind == item.kind);
-        if ui.button(if index.is_some() { "Remove from my list" } else { "Add to my list" }).clicked() {
+        if ui.button(if index.is_some() { "Remove from my list" } else { "+   Add to my list" }).clicked() {
             if let Some(i) = index {
                 self.saved.remove(i);
             } else {
-                self.saved.push(item.clone())
+                self.saved.push(item.clone());
             }
+            dirty = true;
         }
-        ui.label(&item.description);
+        ui.add_space(12.);
         if let Some((video, streams)) = &self.versions {
             ui.heading(&video.title);
-            if streams.is_empty() {
-                ui.label("No supported streams available.");
-            }
             let resume = self.history.resume(&video.id);
             let action = resume.map(|p| format!("Resume at {}", clock(p))).unwrap_or_else(|| "Play".into());
             for stream in streams {
-                if ui.button(format!("{action}   ·   {}", stream.title)).clicked() {
-                    match Player::open(&stream.url) {
-                        Ok(player) => {
-                            self.playing = Some(Playing {
-                                item: item.clone(),
-                                video: video.clone(),
-                                player,
-                                resume,
-                                preview: None,
-                            });
-                            self.error = None
-                        }
-                        Err(e) => self.error = Some(e),
-                    }
+                if ui.button(format!("{action}    ·    {}", stream.title)).clicked() {
+                    play = Some((item.clone(), video.clone(), stream.url.clone(), resume));
                 }
+            }
+            if streams.is_empty() {
+                ui.label("No supported streams available.");
             }
         } else {
-            if videos.is_empty() {
-                ui.label("No videos available.");
-            }
-            for video in videos {
-                if ui.button(format!("Find streams   ·   {}", video.title)).clicked() {
-                    let video = video.clone();
-                    self.start(ui.ctx(), async move {
-                        let streams = video.streams().await?;
-                        Ok(Update::Versions(video, streams))
-                    });
-                    break;
-                }
-            }
-        }
-    }
-
-    fn playback(&mut self, ui: &mut Ui) {
-        if let Some(Playing { item, video, player, resume, preview }) = &mut self.playing {
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
-            let mut stop = player.finished();
+            let seasons: std::collections::BTreeSet<_> = videos.iter().filter_map(|v| v.season).collect();
             ui.horizontal_wrapped(|ui| {
-                ui.strong(&video.title);
-                if let (Some(pos), Some(total)) = (player.position(), player.duration()) {
-                    if let Some(target) = resume.take() {
-                        if target < total {
-                            player.seek_to(target);
-                        }
-                    } else if pos > 0. {
-                        self.history.save(&item.id, &video.id, item.clone(), pos, total);
+                for season in seasons {
+                    if ui.selectable_label(self.season == Some(season), format!("Season {season}")).clicked() {
+                        self.season = Some(season);
                     }
-                    let mut value = preview.unwrap_or(pos);
-                    let slider = ui.add(egui::Slider::new(&mut value, 0.0..=total).show_value(false).text("Seek"));
-                    if slider.dragged() {
-                        *preview = Some(value);
-                    } else if slider.drag_stopped() || slider.changed() {
-                        *preview = None;
-                        player.seek_to(value);
-                    }
-                    ui.label(format!("{} / {}", clock(value), clock(total)));
                 }
-                if ui.button("−10 s").clicked() {
-                    player.seek_relative(-10);
-                }
-                if ui.button("Play / pause").clicked() {
-                    player.toggle_pause();
-                }
-                if ui.button("+10 s").clicked() {
-                    player.seek_relative(10);
-                }
-                stop |= ui.button("Stop").clicked();
             });
-            if stop {
-                if player.failed() {
-                    self.error = Some("Playback failed. Try a different version.".into());
+            for video in videos.iter().filter(|v| v.season == self.season || v.season.is_none()) {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let watched = self.history.watched(&video.id);
+                    if ui.button(if item.kind == "movie" { "Choose version" } else { &video.title }).clicked() {
+                        find = Some(video.clone());
+                    }
+                    if let Some(seconds) = self.history.resume(&video.id) {
+                        ui.colored_label(ACCENT, format!("Resume at {}", clock(seconds)));
+                    }
+                    if ui.button(if watched { "Mark unwatched" } else { "Mark watched" }).clicked() {
+                        if watched {
+                            self.history.forget(&video.id);
+                        } else {
+                            self.history.save(&item.id, &video.id, item.clone(), 1., 1.);
+                        }
+                        dirty = true;
+                        if let Some(mut report) = report_for(item, video) {
+                            report.action = if watched { "unwatched" } else { "watched" }.into();
+                            report.progress = if watched { 0. } else { 100. };
+                            let hub = self.session.as_ref().unwrap().0.clone();
+                            tokio::spawn(async move {
+                                let _ = hub.scrobble(&report).await;
+                            });
+                        }
+                    }
+                    if (item.kind == "movie" || episode(video).is_some()) && ui.button("Request").clicked() {
+                        let numbers = episode(video);
+                        request = Some(MediaRequestCreate {
+                            kind: item.kind.clone(),
+                            title_id: item.id.clone(),
+                            name: item.name.clone(),
+                            year: None,
+                            poster: None,
+                            season: numbers.map(|n| n.0),
+                            episode: numbers.map(|n| n.1),
+                            episode_title: numbers.map(|_| video.title.clone()),
+                        });
+                    }
+                });
+                if !video.overview.is_empty() {
+                    ui.weak(&video.overview);
                 }
-                self.playing = None
             }
+        }
+        if dirty {
+            self.persist();
+        }
+        if let Some((item, video, url, resume)) = play {
+            self.play(item, video, &url, resume);
+        }
+        if let Some(video) = find {
+            self.start(ui.ctx(), async move {
+                let streams = video.streams().await?;
+                Ok(Update::Versions(video, streams))
+            });
+        }
+        if let Some(request) = request {
+            let hub = self.session.as_ref().unwrap().0.clone();
+            self.start(ui.ctx(), async move {
+                hub.ask_for_title(&request).await?;
+                Ok(Update::Requested)
+            });
+        }
+    }
+    fn back(&mut self, ctx: &egui::Context) {
+        self.error = None;
+        self.notice = None;
+        self.task = None;
+        if self.versions.take().is_some() || self.details.take().is_some() || self.selected_row.take().is_some() {
+            return;
+        }
+        if self.page != "Home" {
+            self.browse(ctx, String::new());
         }
     }
 
-    fn content(&mut self, ui: &mut Ui) {
-        if let Some(board) = &self.requests {
-            ui.heading("Requests");
-            if board.requests.is_empty() {
-                ui.label("No requests yet.");
-            }
-            for req in &board.requests {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&req.name);
-                    if let (Some(s), Some(e)) = (req.season, req.episode) {
-                        ui.label(format!("S{s} E{e}"));
-                    }
-                    ui.colored_label(ACCENT, &req.status);
-                    if req.mine {
-                        ui.label("Requested by you");
-                    }
+    fn play(&mut self, item: Item, video: Video, url: &str, resume: Option<f64>) {
+        self.stop();
+        match Player::open(url) {
+            Ok(player) => {
+                let tracking =
+                    report_for(&item, &video).map(|report| track(self.session.as_ref().unwrap().0.clone(), report));
+                self.playing = Some(Playing {
+                    item,
+                    video,
+                    player,
+                    resume,
+                    last_sample: None,
+                    last_save: std::time::Instant::now(),
+                    tracking,
+                    ducked: None,
                 });
-                if let Some(note) = &req.note {
-                    ui.label(note);
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+    fn stop(&mut self) {
+        if let Some(mut p) = self.playing.take() {
+            if let (Some(pos), Some(total)) = (p.player.position(), p.player.duration())
+                && pos > 0.
+                && p.resume.is_none()
+            {
+                self.history.save(&p.item.id, &p.video.id, p.item.clone(), pos, total);
+            }
+            if let Some(tx) = p.tracking {
+                tx.send_modify(|r| r.action = "stop".into());
+            }
+            if p.player.failed() {
+                self.error = Some("Playback failed. Try a different version.".into());
+            }
+            self.persist();
+        }
+    }
+    fn playback(&mut self, ui: &mut Ui) {
+        let Some(p) = self.playing.as_mut() else { return };
+        let stop = transport::show(ui, &mut p.player, &p.video.title);
+        if self.voice.others_speaking() {
+            if p.ducked.is_none() {
+                let volume = p.player.volume();
+                p.ducked = Some(volume);
+                p.player.set_volume(volume * 0.45);
+            }
+        } else if let Some(volume) = p.ducked.take() {
+            p.player.set_volume(volume);
+        }
+        if p.last_sample.is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+            && let (Some(pos), Some(total)) = (p.player.position(), p.player.duration())
+            && total > 0.
+        {
+            p.last_sample = Some(std::time::Instant::now());
+            if let Some(target) = p.resume.take() {
+                if target < total {
+                    p.player.seek_to(target);
+                }
+            } else if pos > 0. {
+                self.history.save(&p.item.id, &p.video.id, p.item.clone(), pos, total);
+                if let Some(tx) = &p.tracking {
+                    let action = if p.player.paused() { "pause" } else { "start" };
+                    tx.send_if_modified(|r| {
+                        let changed = r.action != action;
+                        r.action = action.into();
+                        r.progress = (100. * pos / total).clamp(0., 100.);
+                        changed
+                    });
                 }
             }
-        } else if let Some(profile) = &self.profile {
-            ui.heading(&profile.user.name);
-            ui.strong("Signed-in devices");
-            for device in &profile.devices {
-                ui.horizontal(|ui| {
-                    ui.label(&device.name);
-                    if device.current {
-                        ui.colored_label(ACCENT, "This device");
+        }
+        if stop {
+            self.stop();
+            return;
+        }
+        if p.last_save.elapsed() >= Duration::from_secs(15) {
+            p.last_save = std::time::Instant::now();
+            self.persist();
+        }
+        if self.room.code().is_some() {
+            egui::Area::new(egui::Id::unique("party-toggle")).anchor(egui::Align2::RIGHT_TOP, [-16., 16.]).show(
+                ui.ctx(),
+                |ui| {
+                    if ui.button("Watch party").clicked() {
+                        self.party_panel = !self.party_panel;
                     }
+                },
+            );
+            if self.party_panel {
+                egui::Window::new("Watch together").open(&mut self.party_panel).show(ui.ctx(), |ui| {
+                    self.room.panel(ui, &self.session.as_ref().unwrap().1);
+                    self.voice.ui(ui);
                 });
             }
-        } else if self.details.is_some() {
-            self.title(ui)
-        } else {
-            self.library(ui)
+        }
+    }
+    fn social(&mut self, ctx: &egui::Context) {
+        let (hub, config) = self.session.as_ref().unwrap();
+        let open = self.room.tick(ctx, self.playing.as_mut().map(|p| (&p.item, &p.video, &mut p.player)));
+        let code = self.room.code().map(str::to_owned);
+        if code != self.voice_code {
+            self.guest = None;
+            self.voice.leave();
+            self.voice_code = code.clone();
+            if config.voice.available
+                && let Some(c) = code.as_ref()
+            {
+                self.voice.join(&tokio::runtime::Handle::current(), hub, c);
+            }
+        }
+        let now = self.playing.as_ref().map(|p| NowWatching {
+            title: p.item.name.clone(),
+            episode: (p.item.kind == "series").then(|| p.video.title.clone()),
+            meta_type: p.item.kind.clone(),
+            meta_id: p.item.id.clone(),
+            paused: p.player.paused(),
+            room: code,
+            poster: None,
+            playback: None,
+            private: false,
+        });
+        self.community.presence(ctx, hub, now);
+        if let Some(media) = open {
+            let config = config.clone();
+            let (tx, rx) = oneshot::channel();
+            self.guest = Some(rx);
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                let result = async {
+                    let item = Item::lookup(&config, &media.kind, &media.id, &media.title).await?;
+                    let (item, videos) = item.full_details().await?;
+                    let video = videos
+                        .into_iter()
+                        .find(|v| v.id == media.stream_id)
+                        .ok_or("The shared episode is unavailable.")?;
+                    let stream = video.streams().await?.into_iter().next().ok_or("No matching stream.")?;
+                    Ok((item, video, stream))
+                }
+                .await;
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+        }
+        if self.room.current_media().is_none() {
+            self.guest = None;
+        }
+        if let Some(rx) = self.guest.as_mut() {
+            let reply = match rx.try_recv() {
+                Ok(r) => r,
+                Err(oneshot::error::TryRecvError::Empty) => return,
+                Err(_) => Err("Could not resolve shared title.".into()),
+            };
+            self.guest = None;
+            match reply {
+                Ok((item, video, stream)) => {
+                    self.play(item, video, &stream.url, None);
+                    if self.playing.is_none() {
+                        self.room.unavailable();
+                    }
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    self.room.unavailable();
+                }
+            }
         }
     }
 }
+type GuestResult = Result<(Item, Video, Stream), String>;
 
+fn episode(video: &Video) -> Option<(u32, u32)> {
+    let season = u32::try_from(video.season?).ok()?;
+    let episode = video.id.rsplit_once(':')?.1.parse().ok()?;
+    (season > 0 && episode > 0).then_some((season, episode))
+}
+fn report_for(item: &Item, video: &Video) -> Option<ScrobbleRequest> {
+    let digits = item.id.strip_prefix("tt")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let numbers = if item.kind == "series" { Some(episode(video)?) } else { None };
+    Some(ScrobbleRequest {
+        action: String::new(),
+        imdb: item.id.clone(),
+        kind: if numbers.is_some() { "episode" } else { "movie" }.into(),
+        season: numbers.map(|n| n.0),
+        episode: numbers.map(|n| n.1),
+        progress: 0.,
+    })
+}
+fn track(hub: Hub, report: ScrobbleRequest) -> tokio::sync::watch::Sender<ScrobbleRequest> {
+    let (tx, mut rx) = tokio::sync::watch::channel(report);
+    tokio::spawn(async move {
+        let mut previous = String::new();
+        let mut next = tokio::time::Instant::now();
+        while rx.changed().await.is_ok() {
+            tokio::time::sleep_until(next).await;
+            let report = rx.borrow_and_update().clone();
+            if report.action == previous {
+                continue;
+            }
+            previous = report.action.clone();
+            next = tokio::time::Instant::now() + Duration::from_secs(20);
+            let _ = hub.scrobble(&report).await;
+            if previous == "stop" {
+                break;
+            }
+        }
+    });
+    tx
+}
 fn clock(seconds: f64) -> String {
     let s = seconds as u64;
     if s >= 3600 {
@@ -441,64 +842,158 @@ fn clock(seconds: f64) -> String {
     }
 }
 
-fn hero(ui: &mut Ui, art: &mut Art, item: &Item, show_details: bool) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 224.), egui::Sense::hover());
-    if let Some(url) = &item.background {
-        art.paint(ui, rect, url, true)
-    }
-    let mut content = rect.shrink(20.);
-    content.set_width((rect.width() * 0.52).max(260.));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-        ui.add_space(30.);
-        ui.colored_label(ACCENT, item.kind.to_uppercase());
-        ui.add(egui::Label::new(RichText::new(&item.name).size(30.).strong()).truncate());
-        ui.add_space(12.);
-        show_details && ui.button("View details").clicked()
+fn poster(ui: &mut Ui, art: &mut Art, item: &Item) -> bool {
+    ui.allocate_ui_with_layout(vec2(142., 242.), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(142.);
+        let (rect, hit) = ui.allocate_exact_size(vec2(142., 213.), egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            ui.painter().rect_filled(rect, 0., Color32::from_rgb(36, 40, 54));
+            if let Some(url) = &item.poster {
+                art.paint(ui, rect, url, false)
+            } else {
+                design::cover(ui, rect, &item.name);
+            }
+            if hit.hovered() || hit.has_focus() {
+                ui.painter().rect_stroke(rect, 0., (2., ACCENT), egui::StrokeKind::Inside);
+            }
+        }
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &item.name));
+        if hit.gained_focus() {
+            hit.scroll_to_me(None);
+        }
+        ui.add(egui::Label::new(&item.name).truncate().sense(egui::Sense::click())).clicked() || hit.clicked()
     })
     .inner
 }
 
-impl eframe::App for Desktop {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.render(ui);
+fn hero(ui: &mut Ui, art: &mut Art, item: &Item, carousel: Option<(&mut usize, usize)>) -> bool {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, (w * 0.41).clamp(270., 460.)), egui::Sense::hover());
+    if let Some(url) = &item.background {
+        art.paint(ui, rect, url, true)
+    } else {
+        design::landscape(ui, rect);
+        ui.painter().rect_filled(rect, 0., Color32::from_black_alpha(125));
     }
+    let mut content = rect.shrink(22.);
+    content.min.y += rect.height() * 0.17;
+    content.set_width((w * 0.64).max(275.).min(rect.width() - 44.));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content));
+    child.colored_label(ACCENT, if item.kind == "series" { "SERIES" } else { "MOVIE" });
+    child
+        .add(
+            egui::Label::new(
+                RichText::new(&item.name).font(design::title((w * 0.055).clamp(29., 60.))).color(Color32::WHITE),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&item.name);
+    if !item.subtitle.is_empty() {
+        child.add(egui::Label::new(&item.subtitle).truncate());
+    }
+    if let Some((index, count)) = carousel {
+        child.add_space(8.);
+        return child
+            .horizontal(|ui| {
+                let clicked = ui
+                    .add_sized(
+                        [120., 40.],
+                        egui::Button::new(RichText::new("View details").color(BASE).font(design::title(16.)))
+                            .fill(ACCENT),
+                    )
+                    .clicked();
+                if count > 1 {
+                    if ui.button("<").on_hover_text("Previous title").clicked() {
+                        *index = (*index + count - 1) % count;
+                    }
+                    ui.label(format!("{} / {}", *index + 1, count));
+                    if ui.button(">").on_hover_text("Next title").clicked() {
+                        *index = (*index + 1) % count;
+                    }
+                }
+                clicked
+            })
+            .inner;
+    }
+    false
 }
 
+impl eframe::App for Desktop {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.render(ui);
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.stop();
+    }
+}
 impl Desktop {
     fn render(&mut self, ui: &mut Ui) {
         self.receive(ui.ctx());
-        egui::Frame::new().fill(BASE).inner_margin(18).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
-                ui.style_mut().text_styles.insert(style, egui::FontId::proportional(16.));
-            }
-            ui.visuals_mut().override_text_color = Some(Color32::from_rgb(224, 229, 239));
-            ui.spacing_mut().item_spacing = vec2(12., 8.);
-            ui.spacing_mut().button_padding = vec2(12., 8.);
-            if self.session.is_some() {
-                self.navigation(ui)
-            }
+        design::theme(ui);
+        ui.painter().rect_filled(ui.max_rect(), 0., BASE);
+        if self.session.as_ref().is_some_and(|(h, _)| h.revoked()) {
+            self.logout(true);
+        }
+        if self.session.is_none() {
+            self.login(ui);
+            return;
+        }
+        self.social(ui.ctx());
+        if self.playing.is_some() {
             self.playback(ui);
-            if self.task.is_some() {
-                ui.spinner();
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(Color32::LIGHT_RED, error);
-            }
-            if self.session.is_none() {
-                ScrollArea::vertical().show(ui, |ui| self.login(ui));
-            } else {
-                ScrollArea::vertical()
-                    .id_salt((
-                        "page",
-                        self.details.is_some(),
-                        self.listing_saved,
-                        self.requests.is_some(),
-                        self.profile.is_some(),
-                    ))
-                    .show(ui, |ui| self.content(ui));
-            }
-        });
+            return;
+        }
+        if ui.input(|i| {
+            i.key_pressed(egui::Key::Escape)
+                || i.pointer.button_clicked(egui::PointerButton::Extra1)
+                || i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)
+        }) {
+            self.back(ui.ctx());
+        }
+        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
+            self.clear_page();
+            self.page = "Search";
+            self.focus_search = true;
+            self.searching = true;
+            self.query.clear();
+            self.rows.clear();
+        }
+        let mut rect = ui.max_rect();
+        let small = self.compact || rect.width() < 880.;
+        let mut rail = rect;
+        rail.set_width(if small { 70. } else { 207. });
+        ui.painter().rect_filled(rail, 0., Color32::from_rgb(12, 14, 20));
+        let mut nav = ui.new_child(egui::UiBuilder::new().max_rect(rail.shrink(12.)));
+        self.navigation(&mut nav, small);
+        if self.session.is_none() {
+            return;
+        }
+        rect.min.x = rail.right();
+        let mut pane = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(18.)));
+        pane.set_clip_rect(rect);
+        if self.task.is_some() || self.guest.is_some() {
+            pane.spinner();
+        }
+        if let Some(e) = &self.error {
+            pane.colored_label(Color32::LIGHT_RED, e);
+        }
+        if let Some(n) = &self.notice {
+            pane.colored_label(ACCENT, n);
+        }
+        ScrollArea::vertical()
+            .id_salt((self.page, self.details.is_some(), self.versions.is_some(), self.selected_row))
+            .show(&mut pane, |ui| {
+                let (hub, config) = self.session.as_ref().unwrap();
+                match self.page {
+                    "Requests" | "Chat" | "Trackers" | "Profile" => self.community.show(ui, hub, config, self.page),
+                    "Watch together" => {
+                        self.room.panel(ui, config);
+                        self.voice.ui(ui);
+                    }
+                    _ if self.details.is_some() => self.title(ui),
+                    _ => self.library(ui),
+                }
+            });
     }
 }
 
@@ -517,6 +1012,7 @@ mod tests {
     async fn sign_in_frame_masks_password() {
         let mut app = Desktop { password: "never-display-this".into(), ..Desktop::default() };
         let ctx = egui::Context::default();
+        design::fonts(&ctx);
         for size in [vec2(600., 460.), vec2(1160., 740.)] {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),

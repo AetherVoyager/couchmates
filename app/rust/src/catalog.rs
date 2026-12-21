@@ -1,6 +1,7 @@
 //! Stremio catalog and stream discovery. No Hub token is sent to any provider.
 use couchmates_core::api::AppConfig;
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
@@ -10,6 +11,19 @@ use url::Url;
 pub struct Row {
     pub title: String,
     pub items: Vec<Item>,
+    pub genres: Vec<String>,
+    pub genre: Option<String>,
+    pub has_more: bool,
+    catalog: Option<Catalog>,
+}
+
+#[derive(Clone)]
+struct Catalog {
+    providers: Arc<Providers>,
+    endpoint: String,
+    kind: String,
+    skip: usize,
+    pageable: bool,
 }
 
 #[derive(Clone)]
@@ -18,6 +32,8 @@ pub struct Item {
     pub kind: String,
     pub name: String,
     pub description: String,
+    pub subtitle: String,
+    pub cast: Vec<String>,
     pub poster: Option<String>,
     pub background: Option<String>,
     providers: Arc<Providers>,
@@ -28,6 +44,8 @@ pub struct Video {
     pub id: String,
     pub kind: String,
     pub title: String,
+    pub season: Option<u64>,
+    pub overview: String,
     providers: Arc<Providers>,
 }
 
@@ -37,11 +55,14 @@ pub struct Stream {
     pub url: String,
 }
 
-struct Providers {
+#[derive(Clone)]
+pub(crate) struct Providers {
+    ready: bool,
     client: Client,
     sources: Vec<Source>,
 }
 
+#[derive(Clone)]
 struct Source {
     base: String,
     // Only Telegram-Stremio requires file markers to distinguish streams from notices.
@@ -180,40 +201,56 @@ pub async fn search(config: &AppConfig, query: &str) -> Result<Vec<Row>, String>
     browse(config, Some(query.trim())).await
 }
 
+impl Providers {
+    pub(crate) fn configured(config: &AppConfig) -> Result<Arc<Self>, String> {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| "Could not initialize catalog networking.")?;
+        let sources: Vec<_> = config
+            .addon
+            .iter()
+            .map(|a| (&a.base_url, None))
+            .chain(config.addons.iter().map(|a| (&a.base_url, Some(a.name.clone()))))
+            .filter(|(base, _)| http_url(base))
+            .map(|(base, extra_name)| Source {
+                base: base.trim_end_matches('/').to_owned(),
+                extra_name,
+                manifest: Value::Null,
+            })
+            .collect();
+
+        Ok(Arc::new(Self { ready: false, client, sources }))
+    }
+
+    async fn load(mut self) -> (Arc<Self>, Option<String>) {
+        let manifests =
+            fetch_all(&self.client, self.sources.iter().map(|s| format!("{}/manifest.json", s.base)).collect(), false)
+                .await;
+        let mut failure = None;
+        for (source, result) in self.sources.iter_mut().zip(manifests) {
+            match result {
+                Ok(m) => source.manifest = m,
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+            }
+        }
+        self.ready = true;
+        (Arc::new(self), failure)
+    }
+}
+
 async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, String> {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| "Could not initialize catalog networking.")?;
-    let mut sources: Vec<_> = config
-        .addon
-        .iter()
-        .map(|a| (&a.base_url, None))
-        .chain(config.addons.iter().map(|a| (&a.base_url, Some(a.name.clone()))))
-        .filter(|(base, _)| http_url(base))
-        .map(|(base, extra_name)| Source {
-            base: base.trim_end_matches('/').to_owned(),
-            extra_name,
-            manifest: Value::Null,
-        })
-        .collect();
-    if sources.is_empty() {
+    let configured = Providers::configured(config)?;
+    if configured.sources.is_empty() {
         return Err("No catalog connected. Ask your host to configure an add-on.".into());
     }
-    let manifests =
-        fetch_all(&client, sources.iter().map(|s| format!("{}/manifest.json", s.base)).collect(), false).await;
-    let mut failure = None;
+    let (providers, mut failure) = (*configured).clone().load().await;
     let mut titles = Vec::new();
     let mut names = HashSet::new();
     let mut urls = Vec::new();
-    for (source, result) in sources.iter_mut().zip(manifests) {
-        match result {
-            Ok(m) => source.manifest = m,
-            Err(e) => {
-                failure.get_or_insert(e);
-                continue;
-            }
-        }
+    for source in &providers.sources {
         for c in list(&source.manifest["catalogs"]) {
             let (Some(kind), Some(id)) = (field(c, "type"), field(c, "id")) else { continue };
             if matches!(kind, "." | "..") || matches!(id, "." | "..") || !accepts(c, query.is_some()) {
@@ -230,8 +267,28 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
             {
                 title.push_str(&format!(" ({n})"));
             }
-            titles.push((title, kind.to_owned()));
-            urls.push(source.endpoint("catalog", kind, id, query));
+            let endpoint = source.endpoint("catalog", kind, id, query);
+            let mut row = Row::local(&title, vec![]);
+            if query.is_none() {
+                row.genres = list(&c["extra"])
+                    .iter()
+                    .filter(|e| e["name"] == "genre")
+                    .flat_map(|e| list(&e["options"]))
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                let pageable = list(&c["extra"]).iter().any(|e| e["name"] == "skip")
+                    || list(&c["extraSupported"]).iter().any(|x| x == "skip");
+                row.catalog = Some(Catalog {
+                    providers: providers.clone(),
+                    endpoint: endpoint.clone(),
+                    kind: kind.into(),
+                    skip: 0,
+                    pageable,
+                });
+            }
+            titles.push((row, kind.to_owned()));
+            urls.push(endpoint);
         }
     }
     if urls.is_empty() {
@@ -243,11 +300,10 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
             }
         }));
     }
-    let providers = Arc::new(Providers { client, sources });
     let pages = fetch_all(&providers.client, urls, false).await;
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
-    for ((title, kind), result) in titles.into_iter().zip(pages) {
+    for ((mut row, kind), result) in titles.into_iter().zip(pages) {
         let page = match result {
             Ok(p) => p,
             Err(e) => {
@@ -255,28 +311,18 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
                 continue;
             }
         };
-        let items: Vec<_> = list(&page["metas"])
+        let entries = list(&page["metas"]);
+        row.items = entries
             .iter()
-            .filter_map(|m| {
-                let id = field(m, "id")?;
-                let kind = field(m, "type").unwrap_or(&kind);
-                if matches!(kind, "." | "..") || query.is_some() && !seen.insert((kind.to_owned(), id.to_owned())) {
-                    return None;
-                }
-                let art = |key| field(m, key).filter(|s| http_url(s)).map(str::to_owned);
-                Some(Item {
-                    id: id.into(),
-                    kind: kind.into(),
-                    name: field(m, "name").unwrap_or(id).into(),
-                    description: field(m, "description").unwrap_or_default().into(),
-                    poster: art("poster"),
-                    background: art("background"),
-                    providers: providers.clone(),
-                })
-            })
+            .filter_map(|m| Item::parse(&providers, &kind, m))
+            .filter(|item| query.is_none() || seen.insert((item.kind.clone(), item.id.clone())))
             .collect();
-        if !items.is_empty() {
-            rows.push(Row { title, items });
+        if let Some(c) = &mut row.catalog {
+            c.skip = entries.len();
+            row.has_more = c.pageable && !row.items.is_empty();
+        }
+        if !row.items.is_empty() {
+            rows.push(row);
         }
     }
     if rows.is_empty()
@@ -287,51 +333,238 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
     Ok(rows)
 }
 
-fn episodes(meta: &Value) -> Vec<(String, String)> {
-    let mut videos: Vec<_> = list(&meta["videos"])
-        .iter()
-        .filter_map(|v| {
-            let id = field(v, "id")?;
-            let name = field(v, "title").or_else(|| field(v, "name")).unwrap_or_default();
-            let season = number(&v["season"]);
-            let episode = number(&v["episode"]).or_else(|| number(&v["number"]));
-            let title = match (season, episode) {
-                (Some(s), Some(e)) => format!("S{s:02} E{e:02}   {name}").trim_end().to_owned(),
-                _ if name.is_empty() => id.to_owned(),
-                _ => name.to_owned(),
-            };
-            Some(((season == Some(0), season, episode), (id.to_owned(), title)))
+impl Row {
+    pub fn local(title: &str, items: Vec<Item>) -> Self {
+        Self { title: title.into(), items, genres: Vec::new(), genre: None, has_more: false, catalog: None }
+    }
+
+    pub async fn more(&self) -> Result<Self, String> {
+        if !self.has_more {
+            return Ok(self.clone());
+        }
+        self.page(self.genre.as_deref(), true).await
+    }
+
+    pub async fn filter(&self, genre: Option<&str>) -> Result<Self, String> {
+        if genre.is_some_and(|g| !self.genres.iter().any(|n| n == g)) {
+            return Err("Unknown genre.".into());
+        }
+        self.page(genre, false).await
+    }
+
+    async fn page(&self, genre: Option<&str>, append: bool) -> Result<Self, String> {
+        let mut row = self.clone();
+        let c = row.catalog.as_mut().ok_or("This list has no catalog.")?;
+        let params = {
+            let mut extras = url::form_urlencoded::Serializer::new(String::new());
+            if let Some(genre) = genre {
+                extras.append_pair("genre", genre);
+            }
+            if append {
+                extras.append_pair("skip", &c.skip.to_string());
+            } else {
+                row.items.clear();
+                c.skip = 0;
+            }
+            extras.finish()
+        };
+        let url = if params.is_empty() {
+            c.endpoint.clone()
+        } else {
+            format!("{}/{}.json", c.endpoint.trim_end_matches(".json"), params)
+        };
+        let page = get(c.providers.client.clone(), url, false).await?;
+        let entries = list(&page["metas"]);
+        c.skip += entries.len();
+        let before = row.items.len();
+        let mut seen: HashSet<_> = row.items.iter().map(|i| (i.kind.clone(), i.id.clone())).collect();
+        row.items.extend(
+            entries
+                .iter()
+                .filter_map(|m| Item::parse(&c.providers, &c.kind, m))
+                .filter(|i| seen.insert((i.kind.clone(), i.id.clone()))),
+        );
+        row.genre = genre.map(str::to_owned);
+        row.has_more = c.pageable && row.items.len() > before;
+        Ok(row)
+    }
+}
+
+// Persist identifiers and a display label only. Artwork and provider URLs
+// may embed access tokens. Resolve them against the current login on demand.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SavedItem {
+    id: String,
+    kind: String,
+    name: String,
+}
+impl SavedItem {
+    pub(crate) fn restore(self, providers: &Arc<Providers>) -> Result<Item, String> {
+        if self.id.trim().is_empty() || matches!(self.kind.trim(), "" | "." | "..") {
+            return Err("Invalid title identifier.".into());
+        }
+        Ok(Item {
+            id: self.id,
+            kind: self.kind,
+            name: self.name,
+            description: String::new(),
+            subtitle: String::new(),
+            cast: Vec::new(),
+            poster: None,
+            background: None,
+            providers: providers.clone(),
         })
-        .collect();
-    videos.sort_by_key(|(key, _)| *key);
-    videos.into_iter().map(|(_, video)| video).collect()
+    }
+}
+
+fn values(meta: &Value, key: &str, category: &str) -> Vec<String> {
+    let mut result: Vec<String> = list(&meta[key]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    if result.is_empty() {
+        result.extend(
+            list(&meta["links"])
+                .iter()
+                .filter(|v| v["category"] == category)
+                .filter_map(|v| field(v, "name"))
+                .map(str::to_owned),
+        );
+    }
+    result
 }
 
 impl Item {
-    pub async fn details(&self) -> Result<Vec<Video>, String> {
-        let video = |id, title| Video { id, title, kind: self.kind.clone(), providers: self.providers.clone() };
-        if self.kind != "series" {
-            return Ok(vec![video(self.id.clone(), self.name.clone())]);
+    pub(crate) fn snapshot(&self) -> SavedItem {
+        SavedItem { id: self.id.clone(), kind: self.kind.clone(), name: self.name.clone() }
+    }
+    pub async fn lookup(config: &AppConfig, kind: &str, id: &str, name: &str) -> Result<Self, String> {
+        let mut item = SavedItem { id: id.into(), kind: kind.into(), name: name.into() }
+            .restore(&Providers::configured(config)?)?;
+        item.providers = (*item.providers).clone().load().await.0;
+        Ok(item)
+    }
+
+    fn parse(providers: &Arc<Providers>, kind: &str, m: &Value) -> Option<Self> {
+        let id = field(m, "id")?;
+        let mut item = SavedItem {
+            id: id.into(),
+            kind: field(m, "type").unwrap_or(kind).into(),
+            name: field(m, "name").unwrap_or(id).into(),
         }
+        .restore(providers)
+        .ok()?;
+        item.update(m);
+        Some(item)
+    }
+
+    fn update(&mut self, m: &Value) {
+        for (key, target) in [("poster", &mut self.poster), ("background", &mut self.background)] {
+            if let Some(url) = field(m, key).filter(|s| http_url(s)) {
+                *target = Some(url.to_owned());
+            }
+        }
+        if let Some(name) = field(m, "name") {
+            self.name = name.into();
+        }
+        if let Some(desc) = field(m, "description") {
+            self.description = desc.into();
+        }
+        let scalar =
+            |key: &str| field(m, key).map(str::to_owned).or_else(|| m[key].as_number().map(ToString::to_string));
+        let genres = values(m, "genres", "Genres");
+        let subtitle = [
+            scalar("releaseInfo").or_else(|| scalar("year")),
+            scalar("runtime"),
+            scalar("imdbRating").map(|r| format!("IMDb {r}")),
+            (!genres.is_empty()).then(|| genres.join(", ")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        if !subtitle.is_empty() {
+            self.subtitle = subtitle;
+        }
+        let cast = values(m, "cast", "Cast");
+        if !cast.is_empty() {
+            self.cast = cast;
+        }
+    }
+
+    fn episodes(&self, meta: &Value) -> Vec<Video> {
+        let mut videos: Vec<_> = list(&meta["videos"])
+            .iter()
+            .filter_map(|v| {
+                let id = field(v, "id")?;
+                let name = field(v, "title").or_else(|| field(v, "name")).unwrap_or_default();
+                let season = number(&v["season"]);
+                let episode = number(&v["episode"]).or_else(|| number(&v["number"]));
+                let title = match (season, episode) {
+                    (Some(s), Some(e)) => format!("S{s:02} E{e:02}   {name}").trim_end().to_owned(),
+                    _ if name.is_empty() => id.to_owned(),
+                    _ => name.to_owned(),
+                };
+                let overview = field(v, "overview").or_else(|| field(v, "description")).unwrap_or_default().to_owned();
+                Some((
+                    (season == Some(0), season, episode),
+                    Video {
+                        id: id.into(),
+                        title,
+                        season,
+                        overview,
+                        kind: self.kind.clone(),
+                        providers: self.providers.clone(),
+                    },
+                ))
+            })
+            .collect();
+        videos.sort_by_key(|(key, _)| *key);
+        videos.into_iter().map(|(_, video)| video).collect()
+    }
+
+    pub async fn details(&self) -> Result<Vec<Video>, String> {
+        Ok(self.full_details().await?.1)
+    }
+
+    pub async fn full_details(&self) -> Result<(Self, Vec<Video>), String> {
+        let mut item = self.clone();
+        if !item.providers.ready {
+            item.providers = (*item.providers).clone().load().await.0;
+        }
+        let providers = item.providers.clone();
         let mut failure = None;
-        for source in &self.providers.sources {
+        for source in &providers.sources {
             if !source.supports("meta", &self.kind, &self.id) {
                 continue;
             }
             let url = source.endpoint("meta", &self.kind, &self.id, None);
-            match get(self.providers.client.clone(), url, true).await {
-                Ok(body) => {
-                    let entries = episodes(&body["meta"]);
-                    if !entries.is_empty() {
-                        return Ok(entries.into_iter().map(|(id, title)| video(id, title)).collect());
+            match get(providers.client.clone(), url, true).await {
+                Ok(body) if body["meta"].is_object() => {
+                    item.update(&body["meta"]);
+                    if item.kind != "series" {
+                        break;
+                    }
+                    let videos = item.episodes(&body["meta"]);
+                    if !videos.is_empty() {
+                        return Ok((item, videos));
                     }
                 }
+                Ok(_) => (),
                 Err(e) => {
                     failure.get_or_insert(e);
                 }
             }
         }
-        Err(failure.unwrap_or_else(|| "No episodes available.".into()))
+        if item.kind == "series" {
+            return Err(failure.unwrap_or_else(|| "No episodes available.".into()));
+        }
+        let movie = Video {
+            id: item.id.clone(),
+            title: item.name.clone(),
+            kind: item.kind.clone(),
+            season: None,
+            overview: String::new(),
+            providers,
+        };
+        Ok((item, vec![movie]))
     }
 }
 
@@ -446,11 +679,17 @@ mod tests {
         config.addon.as_mut().unwrap().base_url = format!("http://{}/private/", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             for (path, body) in [
-                ("manifest.json", json!({"catalogs":[{"id":"new","name":"Fresh","type":"series"}]})),
+                (
+                    "manifest.json",
+                    json!({"catalogs":[{"id":"new","name":"Fresh","type":"series","extra":[{"name":"genre","options":["Sci Fi"]},{"name":"skip"}]}]}),
+                ),
                 (
                     "catalog/series/new.json",
                     json!({"metas":[{},{"id":"tt42","name":"Example","poster":"file:///tmp/image"}]}),
                 ),
+                ("catalog/series/new/genre=Sci+Fi.json", json!({"metas":[{"id":"tt41"}]})),
+                ("catalog/series/new/genre=Sci+Fi&skip=1.json", json!({"metas":[{"id":"tt41"},{"id":"tt42"}]})),
+                ("catalog/series/new/genre=Sci+Fi&skip=3.json", json!({"metas":[{"id":"tt42"}]})),
                 (
                     "meta/series/tt42.json",
                     json!({"meta":{"videos":[
@@ -481,6 +720,17 @@ mod tests {
         let rows = home(&config).await.unwrap();
         assert_eq!(rows[0].title, "Shows · Fresh");
         assert_eq!(rows[0].items.len(), 1);
+        assert!(rows[0].has_more);
+        assert_eq!(rows[0].genres, ["Sci Fi"]);
+        assert!(rows[0].filter(Some("Unknown")).await.is_err());
+        let filtered = rows[0].filter(Some("Sci Fi")).await.unwrap();
+        assert_eq!(filtered.items[0].id, "tt41");
+        let next = filtered.more().await.unwrap();
+        assert_eq!(next.items.len(), 2);
+        assert!(next.has_more);
+        let end = next.more().await.unwrap();
+        assert!(!end.has_more);
+        assert_eq!(end.items.len(), 2);
         let item = &rows[0].items[0];
         assert!(item.poster.is_none());
         let videos = item.details().await.unwrap();

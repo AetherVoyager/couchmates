@@ -19,7 +19,7 @@ const OFFLINE: &str = "Couldn't reach the Hub. Check the address and your connec
 const BAD_REPLY: &str = "The Hub sent an unreadable response.";
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 
-fn hub_address(address: &str) -> Result<Url, String> {
+pub(crate) fn hub_address(address: &str) -> Result<Url, String> {
     let text = address.trim();
     if text.is_empty() || text.starts_with('/') || text.contains('\\') || text.chars().any(char::is_control) {
         return Err(INVALID_ADDRESS.into());
@@ -46,9 +46,15 @@ fn endpoint(base: &Url, path: &str) -> Url {
     base.join(path.trim_start_matches('/')).expect("fixed Hub API path")
 }
 
-async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, String> {
+async fn send<T: DeserializeOwned>(session: Option<&Hub>, request: RequestBuilder) -> Result<T, String> {
     let mut response = request.header(ACCEPT, "application/json").send().await.map_err(|_| OFFLINE)?;
     let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED
+        && let Some(session) = session
+    {
+        session.authorization.lock().expect("session lock").take();
+        return Err(SIGNED_OUT.into());
+    }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
         if chunk.len() > MAX_JSON_BYTES - body.len() {
@@ -79,13 +85,17 @@ macro_rules! post_endpoints {
     ($($method:ident : $path:ident ($body:ty) -> $response:ty;)+) => {
         $(
             pub async fn $method(&self, body: &$body) -> Result<$response, String> {
-                send(self.request(Method::POST, paths::$path, &[])?.json(body)).await
+                send(Some(self),self.request(Method::POST, paths::$path, &[])?.json(body)).await
             }
         )+
     }
 }
 
 impl Hub {
+    pub fn revoked(&self) -> bool {
+        self.authorization.lock().expect("session lock").is_none()
+    }
+
     pub async fn login(address: &str, username: &str, password: &str) -> Result<Self, String> {
         let base = hub_address(address)?;
         let client = Client::builder()
@@ -98,7 +108,7 @@ impl Hub {
             password: password.to_owned(),
             device_name: Some(format!("Couchmates Desktop ({})", std::env::consts::OS)),
         };
-        let login: LoginResponse = send(client.post(endpoint(&base, paths::LOGIN)).json(&request)).await?;
+        let login: LoginResponse = send(None, client.post(endpoint(&base, paths::LOGIN)).json(&request)).await?;
         if login.token.trim().is_empty() {
             return Err(BAD_REPLY.into());
         }
@@ -122,36 +132,37 @@ impl Hub {
             return Ok(());
         };
         let _: OkResponse =
-            send(self.client.post(endpoint(&self.base, paths::LOGOUT)).header(AUTHORIZATION, header)).await?;
+            send(None, self.client.post(endpoint(&self.base, paths::LOGOUT)).header(AUTHORIZATION, header)).await?;
         Ok(())
     }
 
     pub async fn config(&self) -> Result<AppConfig, String> {
-        send(self.request(Method::GET, paths::CONFIG, &[])?).await
+        send(Some(self), self.request(Method::GET, paths::CONFIG, &[])?).await
     }
 
     pub async fn profile(&self) -> Result<Profile, String> {
-        send(self.request(Method::GET, paths::PROFILE, &[])?).await
+        send(Some(self), self.request(Method::GET, paths::PROFILE, &[])?).await
     }
 
     pub async fn remove_photo(&self) -> Result<Profile, String> {
-        send(self.request(Method::POST, paths::PROFILE_PHOTO_REMOVE, &[])?).await
+        send(Some(self), self.request(Method::POST, paths::PROFILE_PHOTO_REMOVE, &[])?).await
     }
 
     pub async fn requests(&self) -> Result<MediaRequests, String> {
-        send(self.request(Method::GET, paths::REQUESTS, &[])?).await
+        send(Some(self), self.request(Method::GET, paths::REQUESTS, &[])?).await
     }
 
     pub async fn trackers(&self) -> Result<TrackersResponse, String> {
-        send(self.request(Method::GET, paths::TRACKERS, &[])?).await
+        send(Some(self), self.request(Method::GET, paths::TRACKERS, &[])?).await
     }
 
     pub async fn update(&self, platform: &str, version: &str) -> Result<UpdateInfo, String> {
-        send(self.request(Method::GET, paths::UPDATE, &[("platform", platform), ("version", version)])?).await
+        send(Some(self), self.request(Method::GET, paths::UPDATE, &[("platform", platform), ("version", version)])?)
+            .await
     }
 
     pub async fn file_tracks(&self, key: &str) -> Result<FileTracks, String> {
-        send(self.request(Method::GET, paths::TRACKS, &[("key", key)])?).await
+        send(Some(self), self.request(Method::GET, paths::TRACKS, &[("key", key)])?).await
     }
 
     pub async fn credits(&self, kind: &str, tmdb: Option<u64>, imdb: Option<&str>) -> Result<Credits, String> {
@@ -163,11 +174,11 @@ impl Hub {
         if let Some(id) = imdb {
             query.push(("imdb", id));
         }
-        send(self.request(Method::GET, paths::CREDITS, &query)?).await
+        send(Some(self), self.request(Method::GET, paths::CREDITS, &query)?).await
     }
 
     pub async fn chat_channels(&self) -> Result<ChatOverview, String> {
-        send(self.request(Method::GET, paths::CHAT, &[])?).await
+        send(Some(self), self.request(Method::GET, paths::CHAT, &[])?).await
     }
 
     pub async fn chat_messages(
@@ -185,7 +196,7 @@ impl Hub {
         if let Some(id) = after.as_deref() {
             query.push(("after", id));
         }
-        send(self.request(Method::GET, paths::CHAT_MESSAGES, &query)?).await
+        send(Some(self), self.request(Method::GET, paths::CHAT_MESSAGES, &query)?).await
     }
 
     post_endpoints! {
@@ -321,6 +332,23 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[tokio::test]
+    async fn unauthorized_device_invalidates_all_clients() {
+        let (address, server) = mock(vec![
+            Exchange {
+                target: "POST /prefix/api/app/login",
+                status: "200 OK",
+                body: include_str!("../../../core/contract/login_response.json"),
+            },
+            Exchange { target: "GET /prefix/api/app/config", status: "401 Unauthorized", body: "{}" },
+        ]);
+        let hub = Hub::login(&address, "alice", " password ").await.unwrap();
+        let other = hub.clone();
+        assert_eq!(hub.config().await.unwrap_err(), SIGNED_OUT);
+        assert!(other.revoked());
+        assert_eq!(other.profile().await.unwrap_err(), SIGNED_OUT);
+        server.join().unwrap();
+    }
     #[tokio::test]
     async fn login_shows_contract_error() {
         let (address, server) = mock(vec![Exchange {
