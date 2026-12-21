@@ -1,0 +1,79 @@
+name: Rust Windows preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      livekit:
+        description: Build with LiveKit voice support
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # The prebuilt WebRTC library uses the static MSVC runtime. Pass --target
+      # explicitly so the flags do not apply to build scripts and proc macros.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      FEATURES: ${{ inputs.livekit && '--features=livekit' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: preview-${{ inputs.livekit }}
+      - name: Test desktop and shared contracts
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p couchmates-core -p couchmates-desktop ${{ env.FEATURES }}
+      - name: Build the desktop client
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p couchmates-desktop ${{ env.FEATURES }}
+      - name: Install Inno Setup if missing
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+          }
+      - name: Check playback DLL and package preview
+        run: python app/rust/windows/package.py
+      - name: Compare the installed preview with the portable build
+        working-directory: target/windows-preview
+        run: |
+          7z x couchmates-rust-windows-x64-portable.7z -oportable
+          if ($LASTEXITCODE) { throw "Failed to unpack preview" }
+          # The test binary resolves libmpv beside its own executable.
+          $messages = cargo test --locked --target x86_64-pc-windows-msvc -p couchmates-desktop ${{ env.FEATURES }} --lib --no-run --message-format=json
+          if ($LASTEXITCODE) { throw "Failed to locate playback test" }
+          $test = $messages | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.executable -and $_.target.name -eq "couchmates_desktop" }
+          if (-not $test) { throw "Missing desktop tests" }
+          Copy-Item $test.executable portable/playback-test.exe
+          & ./portable/playback-test.exe --ignored --exact player::tests::embedded_video_decodes_and_reports_changes
+          Remove-Item portable/playback-test.exe
+          if ($LASTEXITCODE) { throw "Bundled mpv playback test failed" }
+          $dir = Join-Path $PWD "installed"
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $setup = Start-Process .\couchmates-rust-windows-setup.exe -ArgumentList "$flags /DIR=`"$dir`"" -Wait -PassThru
+          if ($setup.ExitCode) { throw "Installation failed with code $($setup.ExitCode)" }
+          $source = (Resolve-Path portable).Path
+          Get-ChildItem $source -Recurse -File | ForEach-Object {
+            $file = [IO.Path]::GetRelativePath($source, $_.FullName)
+            $installed = Get-FileHash -LiteralPath (Join-Path $dir $file)
+            if ($installed.Hash -ne (Get-FileHash -LiteralPath $_.FullName).Hash) { throw "Mismatch in $file" }
+          }
+          $uninstall = Start-Process "$dir\unins000.exe" -ArgumentList $flags -Wait -PassThru
+          if ($uninstall.ExitCode -or (Test-Path "$dir\couchmates-desktop.exe")) { throw "Uninstall failed" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: couchmates-rust-windows-x64${{ inputs.livekit && '-livekit' || '' }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/windows-preview/couchmates-rust-windows-x64-portable.7z
+            target/windows-preview/couchmates-rust-windows-setup.exe
+            target/windows-preview/SHA256SUMS.txt
