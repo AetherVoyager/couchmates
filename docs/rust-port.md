@@ -4,7 +4,7 @@ Base [v0.8.4](https://github.com/AetherVoyager/couchmates/releases/tag/v0.8.4) a
 
 ## Run
 
-Use stable Rust 1.95 or newer and the platform build tools (including CMake for native dependencies). On Windows use an MSVC toolchain and copy the verified libmpv-2.dll from the [Rust preview package](rust-windows.md), beside the executable in target/debug. Linux development uses the system libmpv.so.2. Browsing does not require mpv.
+Use stable Rust 1.95 or newer and the platform build tools (including CMake for native dependencies). On Windows use an MSVC toolchain and copy the verified libmpv-2.dll from the [Rust preview package](rust-windows.md) beside the executable in target/debug. Linux development uses the system libmpv.so.2. Browsing does not require mpv.
 
 ```sh
 cargo run --locked -p couchmates-desktop
@@ -12,17 +12,19 @@ cargo test --locked -p couchmates-desktop -p couchmates-core
 cargo fmt -p couchmates-desktop --check
 ```
 
-Use a test Hub account. Prefer HTTPS. A bare hostname defaults to HTTPS. Sign out before closing the app to revoke the device. Session tokens are memory-only. My list and Continue watching are stored per Hub and user under the local data directory. Signed media URLs stay in memory. The app does not import, edit or delete Flutter preferences.
+Use a test Hub account. A bare hostname defaults to HTTPS. Windows users can opt into **Stay signed in on this PC** for an HTTPS Hub. The device token and address are stored together in Windows Credential Manager with local persistence. The app checks the saved session against Hub configuration on startup. Sign out to clear it and request device revocation. Other builds keep the session in memory.
+
+My list, Continue watching, request status and preferences are local to each Hub and user. Signed media URLs stay in memory. The Windows settings importer only reads supported Flutter preferences when requested. It leaves the source file, login details, watch history and lists alone.
 
 ## Checkpoint
 
 | Area | Available on this branch | Remaining work |
 | --- | --- | --- |
-| Account | Login, config, logout, device revocation on 401, profile name and password, preview, upload and remove profile photos, sign out other devices | Secure session restoration, updater |
-| Browse | Genre filters, paged catalogs, supported provider search, title metadata, cast, episode seasons, account-scoped lists and progress | Cross-catalog discovery, full credit lists, Flutter preference migration, accessibility testing |
-| Playback | Embedded libmpv software frames up to 1080p, icon controls, fit/fill, zoom, sleep timer, playback stats, track selection, speed, pitch correction, downmix normalization, volume, chapter navigation, buffered timeline, seek preview, subtitle scale, position, speed and sync, Hub subtitle search, file matching, free OpenSubtitles fallback, local SRT/ASS drops, solo autoplay | Windows hardware decoding, HDR, refresh rate, header-dependent streams and media keys |
-| Social | Requests, joining and withdrawal, WebSocket chat with polling fallback, presence, Open Watch Party WebSocket sync, optional LiveKit voice and ducking | Direct voice, gain sliders, request alerts and upcoming releases, live multi-device verification |
-| Integration | Account-specific playback, language, poster and voice ducking settings, Trakt and Simkl linking and scrobbling, [Windows preview packaging](rust-windows.md) | Windows runner validation and hardware tests, detailed settings parity |
+| Account | Login, Windows session restoration, logout, device revocation, profile editing and photo preview, sign out other devices | Real Windows credential and live Hub tests |
+| Browse | Paged catalogs, genre filters, cross-catalog search with Cinemeta, deduplication, cast and crew, trailers, air dates, season lists, saved items and progress | Accessibility and keyboard review, wider provider testing |
+| Playback | Native-size OpenGL, automatic decoder selection, software fallback, icon controls, fit/fill, zoom, smooth motion, sleep timer, codec and decoder stats, audio output, track selection, speed, pitch, downmix normalization, chapters, seek preview, subtitle search and adjustment, solo autoplay, focused Windows media keys | Hardware and display validation, HDR output, refresh-rate switching, shader and ambient controls |
+| Social | Request alerts, upcoming episodes, live chat, presence, public relay discovery, watch party drift correction and reconnect, optional direct WebRTC and LiveKit voice, muting and ducking | Per-person gain, real microphone and multi-device verification |
+| Integration | Per-account preferences, Windows Flutter import, Trakt and Simkl scrobbling, [Windows preview packaging](rust-windows.md), opt-in stable Rust installer checks on Windows x64 | Test the release download path when a Rust release exists, installation UX, long-session resource checks |
 
 **Resume here.** Finish outstanding feature and device tests before replacing the Flutter release path. Keep port commits on rust-port. The optional LiveKit client needs a native WebRTC build. The default build leaves voice disabled. The preview workflow has no release step.
 
@@ -57,3 +59,11 @@ To reproduce the embedded video check with libmpv installed, run `cargo test --l
 For an IMDb lookup, the player requests two 64 KiB ranges from the media server using a separate client. The Hub gets the resulting OpenSubtitles fingerprint, never the stream URL. Servers that ignore ranges fall back to a normal lookup. When the Hub lacks an API key, the free Stremio add-on gets the IMDb ID and, for series, the season and episode. Custom title searches still need a Hub key.
 
 The live [add-on manifest](https://opensubtitles-v3.strem.io/manifest.json) and a public movie lookup returned valid JSON. No subtitle was downloaded from a live account. The Flutter reference fixture, two-range loopback server, unsupported range handling and language filtering passed. The locked run now passes 49 regular tests and the two opt-in native playback checks. Windows rendering, live voice and two-person synchronization remain priority verification gaps.
+
+## Resumed integration checks • 21 December 2026
+
+At `fdd74f6`, Linux passed 71 regular tests and the two opt-in native libmpv checks, including an HTTP request with the expected user agent. The app accepts validated User-Agent, Referer and Origin playback hints. Streams requiring cookie, authorization or arbitrary headers remain unavailable. The direct voice and LiveKit paths passed Rust type checking with the WebRTC native build skipped. Local relay tests exercised two peers, hold, seek, resume and relay restart. They do not establish public network or microphone performance.
+
+OpenGL draws to a framebuffer sized in physical pixels. The Linux Xvfb test decoded a generated 3840×2160 H.264 pattern and retained alternating dark and light single-pixel columns after resizing the window to 3840×2160. The machine used software OpenGL and CPU decoding. This verifies spatial resolution only. Set `COUCHMATES_SOFTWARE_VIDEO=1` to force the older CPU renderer, capped at 1920×1080. Playback stats identify the rendering and decoding paths independently.
+
+On Linux glibc the app now asks the allocator to release free pages after the video player and overlay are dropped. In two runs of the same 1080p fixture under software OpenGL, resident memory after four stop cycles went from 363 MiB before to 268 MiB after this change. The latter run still grew from 233 MiB after the first stop. Longer profiling on actual GPU drivers is pending.

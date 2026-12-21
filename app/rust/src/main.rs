@@ -546,10 +546,9 @@ impl Desktop {
                     .get(self.featured % choices.len().max(1))
                     .copied()
                     .or_else(|| self.rows.iter().flat_map(|r| &r.items).next())
+                    && hero(ui, &mut self.art, item, Some((&mut self.featured, choices.len())))
                 {
-                    if hero(ui, &mut self.art, item, Some((&mut self.featured, choices.len()))) {
-                        selected = Some(item.clone());
-                    }
+                    selected = Some(item.clone());
                 }
             }
             if shelves.iter().all(|(_, r)| r.items.is_empty()) && self.task.is_none() && self.error.is_none() {

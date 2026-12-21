@@ -192,7 +192,7 @@ impl Worker {
                                 if sample.now().abs_diff(best.now())>100+(best.rtt+sample.rtt)/2 { samples.clear(); }
                                 if samples.len()==8{samples.remove(0);}
                                 samples.push(sample);
-                                best=*samples.iter().min_by_key(|c|c.rtt).unwrap();
+                                best = *samples.iter().min_by_key(|c|c.rtt).unwrap();
                                 if self.connected{self.post(Event::ClockUpdate(best)).await.map_err(|_|DropReason::Network)?;}
                             }
                         }

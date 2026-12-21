@@ -51,6 +51,38 @@ pub(super) fn year(m: &Value) -> Option<String> {
     })
 }
 
+pub(crate) async fn announced(config: &AppConfig, ids: &[String]) -> Result<Vec<(String, serde_json::Value)>, String> {
+    let mut providers = Providers::configured(config)?;
+    Arc::make_mut(&mut providers).sources.retain(|s| s.extra_name.is_some());
+    let (providers, mut failure) = (*providers).clone().load().await;
+    let mut keys = Vec::new();
+    let mut urls = Vec::new();
+    for source in &providers.sources {
+        for id in ids.iter().take(24) {
+            if source.supports("meta", "series", id) {
+                urls.push(source.endpoint("meta", "series", id, None));
+                keys.push(id.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (id, result) in keys.into_iter().zip(fetch_all(&providers.client, urls, true).await) {
+        match result {
+            Ok(mut v) if v["meta"].is_object() => out.push((id, v["meta"].take())),
+            Ok(_) => (),
+            Err(e) => {
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    if out.is_empty()
+        && let Some(err) = failure
+    {
+        return Err(err);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,36 +132,4 @@ mod tests {
         assert_eq!(providers.sources.len(), 1);
         assert_eq!(providers.sources[0].base, CINEMETA);
     }
-}
-
-pub(crate) async fn announced(config: &AppConfig, ids: &[String]) -> Result<Vec<(String, serde_json::Value)>, String> {
-    let mut providers = Providers::configured(config)?;
-    Arc::make_mut(&mut providers).sources.retain(|s| s.extra_name.is_some());
-    let (providers, mut failure) = (*providers).clone().load().await;
-    let mut keys = Vec::new();
-    let mut urls = Vec::new();
-    for source in &providers.sources {
-        for id in ids.iter().take(24) {
-            if source.supports("meta", "series", id) {
-                urls.push(source.endpoint("meta", "series", id, None));
-                keys.push(id.clone());
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for (id, result) in keys.into_iter().zip(fetch_all(&providers.client, urls, true).await) {
-        match result {
-            Ok(mut v) if v["meta"].is_object() => out.push((id, v["meta"].take())),
-            Ok(_) => (),
-            Err(e) => {
-                failure.get_or_insert(e);
-            }
-        }
-    }
-    if out.is_empty()
-        && let Some(err) = failure
-    {
-        return Err(err);
-    }
-    Ok(out)
 }

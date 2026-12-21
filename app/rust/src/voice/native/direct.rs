@@ -264,6 +264,15 @@ pub(super) async fn run(
     let mut state = State::default();
     state.devices(&audio);
     let mut silenced = HashSet::new();
+    // Losing signaling can leave peer connections carrying audio. Stop both
+    // transmission and capture until the user explicitly unmutes again.
+    let mute = |mesh: &Mesh, state: &mut State| {
+        mesh.mic.set_enabled(false);
+        state.mic = false;
+        state.level = 0.;
+        let _ = audio.stop_recording();
+        factory.set_adm_recording_enabled(false);
+    };
     let mut tick = interval(Duration::from_millis(150));
     let result = loop {
         tokio::select! {
@@ -279,7 +288,7 @@ pub(super) async fn run(
                         factory.set_adm_recording_enabled(on);
                         state.mic=on && audio.start_recording().is_ok();
                         if on && !state.mic{state.warning=Some(MIC_ERROR.into());}
-                        if !state.mic {factory.set_adm_recording_enabled(false);}
+                        if !state.mic {mute(&mesh,&mut state);}
                         mesh.mic.set_enabled(state.mic);
                     }
                     Command::Refresh=>state.devices(&audio),
@@ -287,7 +296,7 @@ pub(super) async fn run(
                     Command::Silence(id,false)=>{silenced.remove(&id);}
                     Command::Input(id)=>{
                         if audio.switch_recording_device(&livekit::RecordingDeviceId::from_unchecked_guid(&id)).is_ok(){state.input=Some(id);}
-                        else{state.warning=Some(MIC_ERROR.into());state.mic=false;mesh.mic.set_enabled(false);factory.set_adm_recording_enabled(false);}
+                        else{state.warning=Some(MIC_ERROR.into());mute(&mesh,&mut state);}
                     }
                     Command::Output(id)=>{
                         if audio.switch_playout_device(&livekit::PlayoutDeviceId::from_unchecked_guid(&id)).is_ok(){state.output=Some(id);}
@@ -306,7 +315,15 @@ pub(super) async fn run(
                     if let Some((sender,receiver))=initial.take(){registration=Some(tokio::spawn(registry(hub.clone(),code.clone(),sender,receiver)));}
                     else{state.connected=true;}
                 }
-                Some(Live::Offline)=>{state.reconnecting=true;state.connected=false;}
+                Some(Live::Offline)=>{
+                    if state.mic {
+                        mute(&mesh,&mut state);
+                        state.warning=Some("Voice interrupted. Unmute to resume after reconnecting.".into());
+                    }
+                    state.reconnecting=true;
+                    state.connected=false;
+                    tx.send_replace(state.clone());
+                }
                 Some(Live::Event(event))=>{
                     if let Some(s)=event.voice && let Some(signal)=decode(&s,&grant.room,me){
                         let _=mesh.signal(&s.from,&s.name,signal).await;
@@ -317,7 +334,7 @@ pub(super) async fn run(
             update=roster.recv()=>{
                 let Some(Ok(list))=update else{break Err("Couldn’t refresh direct voice. Join again.".into())};
                 if list.identity!=me{break Err("Voice identity changed.".into());}
-                state.connected=!state.reconnecting;
+                state.connected = !state.reconnecting;
                 mesh.peers.retain(|id,_|list.peers.iter().any(|p|p.identity==*id));
                 for p in list.peers{
                     if p.identity==me || mesh.peers.get(&p.identity).is_some_and(|peer|peer.pc.connection_state()==PeerConnectionState::Connected||peer.started.elapsed()<Duration::from_secs(12)){continue;}
@@ -327,8 +344,7 @@ pub(super) async fn run(
             }
         }
     };
-    mesh.mic.set_enabled(false);
-    factory.set_adm_recording_enabled(false);
+    mute(&mesh, &mut state);
     drop(mesh);
     if let Some(worker) = registration {
         worker.abort();
