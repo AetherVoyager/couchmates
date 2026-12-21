@@ -64,6 +64,18 @@ def verify_native(bundle):
             getattr(mpv, symbol)
 
 
+def report_sizes(bundle, setup, portable):
+    sizes = [(p.name, p.stat().st_size) for p in (setup, portable, bundle / EXE, bundle / "libmpv-2.dll")]
+    sizes.append(("Unpacked portable app", sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())))
+    rows = ["| Windows preview | MiB | Bytes |", "| --- | ---: | ---: |"]
+    rows.extend(f"| {name} | {size / 2**20:.2f} | {size:,} |" for name, size in sizes)
+    table = "\n".join(rows)
+    print(table)
+    if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as output:
+            print(table, file=output)
+
+
 def package():
     version = tomllib.loads((HERE.parent / "Cargo.toml").read_text())["package"]["version"]
     compiler = shutil.which("ISCC") or Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe"
@@ -85,6 +97,7 @@ def package():
         subprocess.run(["7z", "t", portable], check=True)
         subprocess.run([compiler, f"/O{work}", f"/DVersion={version}", f"/DBundle={bundle}",
                         HERE / "preview.iss"], check=True)
+        report_sizes(bundle, setup, portable)
         sums = work / "SHA256SUMS.txt"
         sums.write_text("".join(f"{sha256(p)}  {p.name}\n" for p in (setup, portable)), encoding="ascii")
         for artifact in (portable, setup, sums):
