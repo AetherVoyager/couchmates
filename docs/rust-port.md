@@ -67,3 +67,9 @@ At `fdd74f6`, Linux passed 71 regular tests and the two opt-in native libmpv che
 OpenGL draws to a framebuffer sized in physical pixels. The Linux Xvfb test decoded a generated 3840×2160 H.264 pattern and retained alternating dark and light single-pixel columns after resizing the window to 3840×2160. The machine used software OpenGL and CPU decoding. This verifies spatial resolution only. Set `COUCHMATES_SOFTWARE_VIDEO=1` to force the older CPU renderer, capped at 1920×1080. Playback stats identify the rendering and decoding paths independently.
 
 On Linux glibc the app now asks the allocator to release free pages after the video player and overlay are dropped. In two runs of the same 1080p fixture under software OpenGL, resident memory after four stop cycles went from 363 MiB before to 268 MiB after this change. The latter run still grew from 233 MiB after the first stop. Longer profiling on actual GPU drivers is pending.
+
+## Windows LiveKit preview • 21 December 2026
+
+[Windows x64 run 50886477835](https://github.com/AetherVoyager/couchmates/actions/runs/50886477835) built `3585edd` with native WebRTC and the direct microphone disconnect fix. All 71 regular tests and the additional bundled libmpv video test passed. The runner verified checksums, silently installed the preview, compared the portable files with installed copies, loaded the installed DLL and uninstalled the app.
+
+The unsigned installer measured 56.67 MiB and the portable archive 53.10 MiB. The unpacked portable app measured 186.90 MiB, including 152.25 MiB for libmpv and 34.58 MiB for the client executable. These are disk sizes. Physical microphone capture, two-device calls, GPU playback and Windows memory usage still need hardware testing.
