@@ -156,8 +156,13 @@ pub(super) fn panel(ui: &mut Ui, p: &mut Player, state: &mut Overlay, autoplay: 
 pub(super) fn stats(ui: &Ui, p: &Player, area: Rect) {
     let c = &p.controls;
     let text = format!(
-        "{}\n{:.0} × {:.0}   {:.2} fps\nBuffer   {:.1} s\nA/V      {:+.0} ms\nDropped  {:.0}",
+        "{}\n{}  ·  {}\nVideo    {}   {}\nAudio    {}\n{:.0} × {:.0}   {:.2} fps\nBuffer   {:.1} s\nA/V      {:+.0} ms\nDropped  {:.0}",
         c.version,
+        if p.uses_opengl() { "OpenGL" } else { "Software" },
+        if c.hwdec.is_empty() || c.hwdec == "no" { "CPU decode" } else { &c.hwdec },
+        c.video_codec,
+        c.color_space,
+        c.audio_codec,
         c.width,
         c.height,
         c.fps,
@@ -166,7 +171,7 @@ pub(super) fn stats(ui: &Ui, p: &Player, area: Rect) {
         c.dropped
     );
     let painter = ui.painter();
-    let galley = painter.layout(text, FontId::monospace(14.), WHITE, 166.);
+    let galley = painter.layout(text, FontId::monospace(14.), WHITE, 230.);
     let start = area.min + vec2(24., 80.);
     painter.rect_filled(Rect::from_min_size(start, galley.size()).expand(9.), 0, Color32::from_black_alpha(195));
     painter.galley(start, galley, WHITE);

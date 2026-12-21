@@ -1,5 +1,7 @@
 //! Account and social pages. Jobs belong to one signed-in desktop session.
 //! Dropping a session closes the receivers and stops outstanding HTTP work.
+mod alerts;
+mod upcoming;
 use crate::hub::{Hub, Live};
 use couchmates_core::{api::*, rules};
 use eframe::egui::{self, Button, Color32, RichText, ScrollArea, TextEdit, Ui};
@@ -8,6 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::oneshot;
+pub use upcoming::date as release_date;
 
 const INK: Color32 = Color32::from_rgb(16, 19, 26);
 const GOLD: Color32 = Color32::from_rgb(255, 190, 100);
@@ -122,6 +125,9 @@ pub struct Community {
     password: String,
     confirm_password: String,
     board: Option<MediaRequests>,
+    alerts: alerts::Alerts,
+    selected: Option<MediaRequest>,
+    upcoming: upcoming::Upcoming,
     filter: usize,
     search: String,
     trackers: Option<TrackersResponse>,
@@ -186,6 +192,7 @@ fn ranked(rows: &MediaRequests, filter: usize, query: &str) -> Vec<usize> {
 impl Community {
     pub fn refresh_requests(&mut self) {
         self.board = None;
+        self.alerts.invalidate();
         if self.page == "Requests" {
             self.refresh = true;
         }
@@ -228,6 +235,7 @@ impl Community {
     }
 
     pub fn presence(&mut self, ctx: &egui::Context, hub: &Hub, mut watching: Option<NowWatching>) {
+        self.tick_alerts(ctx, hub);
         if self.live.is_none() && !hub.revoked() {
             let (tx, rx) = tokio::sync::mpsc::channel(64);
             let (h, ctx) = (hub.clone(), ctx.clone());
@@ -287,7 +295,10 @@ impl Community {
             Ok(reply) => {
                 self.error = None;
                 match reply {
-                    Reply::Board(board) => self.board = Some(board),
+                    Reply::Board(board) => {
+                        self.apply_board(board);
+                        self.upcoming = Default::default();
+                    }
                     Reply::Profile(p) => {
                         self.name = p.user.name.clone();
                         self.profile = Some(p);
@@ -427,7 +438,7 @@ impl Community {
         ui.push_id(page, |ui| match page {
             "Chat" => self.chat(ui, hub, config),
             "Profile" => self.account(ui, hub),
-            "Requests" => self.requests(ui, hub),
+            "Requests" => self.requests(ui, hub, config),
             "Trackers" => self.tracking(ui, hub),
             _ => {}
         });
@@ -436,15 +447,26 @@ impl Community {
         }
     }
 
-    fn requests(&mut self, ui: &mut Ui, hub: &Hub) {
+    fn requests(&mut self, ui: &mut Ui, hub: &Hub, config: &AppConfig) {
         let Some(board) = &self.board else { return };
+        self.alerts.seen();
         ui.horizontal_wrapped(|ui| {
-            for (i, label) in ["All requests", "Mine", "Waiting", "Added"].iter().enumerate() {
+            for (i, label) in ["All requests", "Mine", "Waiting", "Added", "Coming soon"].iter().enumerate() {
                 ui.selectable_value(&mut self.filter, i, *label);
             }
             ui.add(TextEdit::singleline(&mut self.search).hint_text("Filter by title").desired_width(190.));
         });
-        let rows = ranked(board, self.filter, &self.search);
+        if self.filter == 4 {
+            if let Some(row) = self.upcoming.show(ui, config, board, &self.search) {
+                self.selected = Some(row);
+            }
+            return;
+        }
+        let mut rows = ranked(board, self.filter, &self.search);
+        if self.filter < 2 {
+            self.alerts.filters(ui, board);
+            rows.retain(|i| !self.alerts.hidden(&board.requests[*i]));
+        }
         if rows.is_empty() {
             ui.label(if board.requests.is_empty() { "No requests yet." } else { "No matching requests." });
         }
@@ -461,7 +483,9 @@ impl Community {
                         _ => ("Unknown", MUTED),
                     };
                     ui.label(RichText::new(label.to_uppercase()).color(color).size(12.).strong());
-                    ui.label(RichText::new(&row.name).size(19.).strong());
+                    if ui.button(RichText::new(&row.name).size(19.).strong()).clicked() {
+                        self.selected = Some(row.clone());
+                    }
                     if let Some(year) = &row.year {
                         ui.colored_label(MUTED, year);
                     }

@@ -16,6 +16,10 @@ use std::{future::Future, time::Duration};
 use tokio::sync::oneshot;
 
 mod design;
+#[cfg(any(test, windows))]
+mod media_keys;
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+mod updates;
 const BASE: Color32 = Color32::from_rgb(16, 19, 26);
 const ACCENT: Color32 = Color32::from_rgb(255, 190, 100);
 
@@ -23,6 +27,8 @@ fn main() -> eframe::Result {
     let runtime = tokio::runtime::Runtime::new().expect("start desktop workers");
     let _guard = runtime.enter();
     let options = eframe::NativeOptions {
+        #[cfg(windows)]
+        event_loop_builder: Some(media_keys::hook()),
         viewport: egui::ViewportBuilder::default().with_inner_size([1160., 740.]).with_min_inner_size([600., 460.]),
         ..Default::default()
     };
@@ -30,9 +36,10 @@ fn main() -> eframe::Result {
         "Couchmates",
         options,
         Box::new(|cc| {
+            couchmates_desktop::player::install_graphics(cc);
             design::fonts(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
-            Ok(Box::new(Desktop::default()))
+            Ok(Box::new(Desktop::open(&cc.egui_ctx)))
         }),
     )
 }
@@ -63,6 +70,11 @@ struct Desktop {
     address: String,
     username: String,
     password: String,
+    #[cfg(windows)]
+    remember: bool,
+    credits: catalog::CreditPanel,
+    #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+    updates: updates::Updates,
     session: Option<(Hub, Box<AppConfig>)>,
     task: Option<oneshot::Receiver<Result<Update, String>>>,
     error: Option<String>,
@@ -94,6 +106,37 @@ struct Desktop {
 }
 
 impl Desktop {
+    fn open(_ctx: &egui::Context) -> Self {
+        #[cfg(not(windows))]
+        {
+            Self::default()
+        }
+        #[cfg(windows)]
+        {
+            let mut app = Self::default();
+            match Hub::remembered() {
+                Ok(Some((address, hub))) => {
+                    app.address = address;
+                    app.remember = true;
+                    app.start(_ctx, async move {
+                        match hub.config().await {
+                            Ok(config) => Ok(Update::SignedIn(hub, Box::new(config))),
+                            Err(error) => {
+                                if hub.revoked() {
+                                    Hub::forget()?;
+                                }
+                                Err(error)
+                            }
+                        }
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => app.error = Some(error),
+            }
+            app
+        }
+    }
+
     fn start(&mut self, ctx: &egui::Context, job: impl Future<Output = Result<Update, String>> + Send + 'static) {
         let (send, recv) = oneshot::channel();
         self.task = Some(recv);
@@ -150,14 +193,23 @@ impl Desktop {
         match result {
             Err(e) => self.error = Some(e),
             Ok(Update::SignedIn(hub, config)) => {
+                #[cfg(windows)]
+                if let Err(error) = if self.remember { hub.remember() } else { Hub::forget() } {
+                    self.notice = Some(error);
+                }
                 match Store::open(&self.address, &config) {
                     Ok((store, saved, history)) => {
+                        self.community.load_alerts(store.alerts_path());
                         self.preferences = store.preferences.clone();
                         self.store = Some(store);
                         self.saved = saved;
                         self.history = history;
                     }
                     Err(e) => self.notice = Some(e),
+                }
+                #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+                if self.preferences.check_updates {
+                    self.updates.start(ctx);
                 }
                 self.session = Some((hub, config));
                 let warning = self.notice.take();
@@ -190,7 +242,7 @@ impl Desktop {
                 {
                     let item = item.clone();
                     self.season = video.season;
-                    self.play(item, video.clone(), &stream.url, None);
+                    self.play(item, video.clone(), stream, None);
                     self.versions = Some((video, streams));
                 }
             }
@@ -263,6 +315,9 @@ impl Desktop {
                         ui.painter().line_segment([field.rect.left_bottom(), field.rect.right_bottom()], (1., color));
                         ui.add_space(3.);
                     }
+                    #[cfg(windows)]
+                    ui.checkbox(&mut self.remember, "Stay signed in on this PC")
+                        .on_hover_text("Uses Windows Credential Manager for HTTPS Hubs.");
                     ui.add_space(6.);
                     let submit = ui.add_sized(
                         [width, 46.],
@@ -321,6 +376,11 @@ impl Desktop {
             });
         }
         *self = Self { address: self.address.clone(), ..Default::default() };
+        #[cfg(windows)]
+        if let Err(error) = Hub::forget() {
+            self.error = Some(error);
+            return;
+        }
         if expired {
             self.error = Some("This device was signed out. Sign in again.".into());
         }
@@ -360,7 +420,8 @@ impl Desktop {
                     ui.separator();
                     ui.add_space(8.);
                 }
-                if design::navigation(ui, page, page == self.page, small) {
+                let unread = if page == "Requests" { self.community.unseen_count() } else { 0 };
+                if design::navigation(ui, page, page == self.page, small, unread) {
                     self.clear_page();
                     self.page = page;
                     match page {
@@ -395,12 +456,24 @@ impl Desktop {
                     input.request_focus();
                     self.focus_search = false;
                 }
-                if ui.button("Search").clicked()
-                    || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                let ready = !self.query.trim().is_empty();
+                if ui.add_enabled(ready, egui::Button::new("Search")).clicked()
+                    || (ready && input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                 {
                     self.browse(ui.ctx(), self.query.clone());
                 }
             });
+        }
+        if self.searching && self.page == "Search" && self.selected_row.is_none() {
+            let count = self.rows.iter().map(|r| r.items.len()).sum::<usize>();
+            if count > 0 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ACCENT, format!("{count} {}", if count == 1 { "title" } else { "titles" }));
+                    ui.weak("Check versions or request a title from its details.");
+                });
+            } else {
+                ui.weak("Searches your library, connected catalogs and Cinemeta.");
+            }
         }
         if let Some(i) = self.selected_row
             && let Some(row) = self.rows.get(i)
@@ -409,17 +482,22 @@ impl Desktop {
                 self.selected_row = None;
             }
             ui.heading(&row.title);
-            ui.horizontal_wrapped(|ui| {
-                for genre in std::iter::once(None).chain(row.genres.iter().map(Some)) {
-                    if ui
-                        .selectable_label(row.genre.as_ref() == genre, genre.map_or("All genres", String::as_str))
-                        .clicked()
-                    {
-                        change = Some((i, row.clone(), Some(genre.cloned())));
+            if !row.genres.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for genre in std::iter::once(None).chain(row.genres.iter().map(Some)) {
+                        if ui
+                            .selectable_label(row.genre.as_ref() == genre, genre.map_or("All genres", String::as_str))
+                            .clicked()
+                        {
+                            change = Some((i, row.clone(), Some(genre.cloned())));
+                        }
                     }
-                }
-            });
-            let cols = (ui.available_width() / (poster_width + 12.)).floor().max(2.) as usize;
+                });
+            }
+            if row.items.is_empty() {
+                ui.weak("No titles in this genre.");
+            }
+            let cols = ((ui.available_width() + 12.) / (poster_width + 12.)).floor().max(1.) as usize;
             for group in row.items.chunks(cols) {
                 ui.horizontal(|ui| {
                     for item in group {
@@ -490,7 +568,13 @@ impl Desktop {
                         ui.heading(&row.title);
                     }
                     if let Some(i) = idx
-                        && ui.button("Explore all   →").clicked()
+                        && ui
+                            .button(if self.searching {
+                                format!("View all {}   →", row.items.len())
+                            } else {
+                                "Explore all   →".into()
+                            })
+                            .clicked()
                     {
                         self.selected_row = Some(i);
                     }
@@ -537,15 +621,15 @@ impl Desktop {
         if !item.description.is_empty() {
             ui.label(&item.description);
         }
-        if !item.cast.is_empty() {
-            ui.weak(format!("Cast    {}", item.cast.join("   ·   ")));
+        if item.in_library {
+            ui.colored_label(ACCENT, "In library");
         }
         let index = self.saved.iter().position(|s| s.id == item.id && s.kind == item.kind);
         if ui.button(if index.is_some() { "Remove from my list" } else { "+   Add to my list" }).clicked() {
             if let Some(i) = index {
                 self.saved.remove(i);
             } else {
-                self.saved.push(item.clone());
+                self.saved.insert(0, item.clone());
             }
             dirty = true;
         }
@@ -556,7 +640,7 @@ impl Desktop {
             let action = resume.map(|p| format!("Resume at {}", clock(p))).unwrap_or_else(|| "Play".into());
             for stream in streams {
                 if ui.button(format!("{action}    ·    {}", stream.title)).clicked() {
-                    play = Some((item.clone(), video.clone(), stream.url.clone(), resume));
+                    play = Some((item.clone(), video.clone(), stream.clone(), resume));
                 }
             }
             if streams.is_empty() {
@@ -566,7 +650,8 @@ impl Desktop {
             let seasons: std::collections::BTreeSet<_> = videos.iter().filter_map(|v| v.season).collect();
             ui.horizontal_wrapped(|ui| {
                 for season in seasons {
-                    if ui.selectable_label(self.season == Some(season), format!("Season {season}")).clicked() {
+                    let name = if season == 0 { "Specials".to_owned() } else { format!("Season {season}") };
+                    if ui.selectable_label(self.season == Some(season), name).clicked() {
                         self.season = Some(season);
                     }
                 }
@@ -597,13 +682,19 @@ impl Desktop {
                             });
                         }
                     }
-                    if (item.kind == "movie" || episode(video).is_some()) && ui.button("Request").clicked() {
+                    let air_date = video.released.as_deref().and_then(couchmates_desktop::community::release_date);
+                    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
+                    if let Some(date) = air_date.filter(|d| d.timestamp() > now) {
+                        ui.weak(format!("Airs {}", date.format("%d %b %Y")));
+                    } else if ((!item.in_library && item.kind == "movie") || episode(video).is_some())
+                        && ui.button("Request").clicked()
+                    {
                         let numbers = episode(video);
                         request = Some(MediaRequestCreate {
                             kind: item.kind.clone(),
                             title_id: item.id.clone(),
                             name: item.name.clone(),
-                            year: None,
+                            year: item.year.clone(),
                             poster: None,
                             season: numbers.map(|n| n.0),
                             episode: numbers.map(|n| n.1),
@@ -616,11 +707,12 @@ impl Desktop {
                 }
             }
         }
+        self.credits.show(ui, item, &self.session.as_ref().unwrap().0, &mut self.art);
         if dirty {
             self.persist();
         }
-        if let Some((item, video, url, resume)) = play {
-            self.play(item, video, &url, resume);
+        if let Some((item, video, stream, resume)) = play {
+            self.play(item, video, &stream, resume);
         }
         if let Some(video) = find {
             self.start(ui.ctx(), async move {
@@ -648,9 +740,9 @@ impl Desktop {
         }
     }
 
-    fn play(&mut self, item: Item, video: Video, url: &str, resume: Option<f64>) {
+    fn play(&mut self, item: Item, video: Video, stream: &Stream, resume: Option<f64>) {
         self.stop();
-        match Player::open(url) {
+        match Player::open_stream(stream) {
             Ok(mut player) => {
                 let mut prefs = self.preferences.clone();
                 prefs.normalize();
@@ -658,6 +750,8 @@ impl Desktop {
                 player.preferences(&prefs.audio, &prefs.subtitles, prefs.scale as f64 / 100.);
                 let tracking =
                     report_for(&item, &video).map(|report| track(self.session.as_ref().unwrap().0.clone(), report));
+                #[cfg(windows)]
+                media_keys::active(true);
                 self.playing = Some(Playing {
                     overlay: Default::default(),
                     item,
@@ -676,6 +770,8 @@ impl Desktop {
     }
     fn stop(&mut self) {
         if let Some(mut p) = self.playing.take() {
+            #[cfg(windows)]
+            media_keys::active(false);
             if let (Some(pos), Some(total)) = (p.player.position(), p.player.duration())
                 && pos > 0.
                 && p.resume.is_none()
@@ -692,6 +788,17 @@ impl Desktop {
                 self.error = Some("Playback failed. Try a different version.".into());
             }
             self.persist();
+            // Native decoders and the software GL driver use multiple glibc arenas.
+            // Return free pages once, only after the renderer and overlays are gone.
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            {
+                drop(p.player);
+                drop(p.overlay);
+                // SAFETY: malloc_trim has no pointer arguments and is MT-safe.
+                unsafe {
+                    libc::malloc_trim(0);
+                }
+            }
         }
     }
     fn playback(&mut self, ui: &mut Ui) {
@@ -713,6 +820,18 @@ impl Desktop {
                 .map(str::to_string)
                 .collect(),
         };
+        #[cfg(windows)]
+        let key = media_keys::take();
+        #[cfg(windows)]
+        match key {
+            Some(media_keys::Action::Stop) => {
+                self.stop();
+                return;
+            }
+            Some(media_keys::Action::PlayPause) => p.player.toggle_pause(),
+            Some(media_keys::Action::Previous) => p.player.seek_to(0.),
+            _ => {}
+        }
         let stop = transport::show(
             ui,
             &mut p.player,
@@ -733,6 +852,8 @@ impl Desktop {
                     .map(|pair| pair[1].clone())
             });
         let manual_next = ui.input(|i| i.key_pressed(egui::Key::N)) && ui.ctx().memory(|m| m.focused().is_none());
+        #[cfg(windows)]
+        let manual_next = manual_next || key == Some(media_keys::Action::Next);
         if let Some(video) = next
             && (manual_next
                 || (stop
@@ -863,7 +984,7 @@ impl Desktop {
             self.guest = None;
             match reply {
                 Ok((item, video, stream)) => {
-                    self.play(item, video, &stream.url, None);
+                    self.play(item, video, &stream, None);
                     if self.playing.is_none() {
                         self.room.unavailable();
                     }
@@ -880,7 +1001,10 @@ type GuestResult = Result<(Item, Video, Stream), String>;
 
 fn episode(video: &Video) -> Option<(u32, u32)> {
     let season = u32::try_from(video.season?).ok()?;
-    let episode = video.id.rsplit_once(':')?.1.parse().ok()?;
+    let episode = match video.episode {
+        Some(number) => u32::try_from(number).ok()?,
+        None => video.id.rsplit_once(':')?.1.parse().ok()?,
+    };
     (season > 0 && episode > 0).then_some((season, episode))
 }
 fn report_for(item: &Item, video: &Video) -> Option<ScrobbleRequest> {
@@ -1010,6 +1134,7 @@ impl eframe::App for Desktop {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.stop();
+        couchmates_desktop::player::shutdown_graphics();
     }
 }
 impl Desktop {
@@ -1066,6 +1191,9 @@ impl Desktop {
         if let Some(n) = &self.notice {
             pane.colored_label(ACCENT, n);
         }
+        #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+        self.updates.banner(&mut pane, self.page == "Settings");
+        self.community.arrival(&mut pane);
         ScrollArea::vertical()
             .id_salt((self.page, self.details.is_some(), self.versions.is_some(), self.selected_row))
             .show(&mut pane, |ui| {
@@ -1073,7 +1201,10 @@ impl Desktop {
                 match self.page {
                     "Requests" | "Chat" | "Trackers" | "Profile" => self.community.show(ui, hub, config, self.page),
                     "Settings" => {
-                        if self.preferences.show(ui) {
+                        let changed = self.preferences.show(ui);
+                        #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+                        let changed = self.updates.settings(ui, &mut self.preferences.check_updates) || changed;
+                        if changed {
                             self.persist();
                         }
                     }
@@ -1085,6 +1216,15 @@ impl Desktop {
                     _ => self.library(ui),
                 }
             });
+        if let Some(request) = self.community.take_title() {
+            let config = self.session.as_ref().unwrap().1.clone();
+            self.clear_page();
+            self.start(ui.ctx(), async move {
+                let item = Item::lookup(&config, &request.kind, &request.title_id, &request.name).await?;
+                let (item, videos) = item.full_details().await?;
+                Ok(Update::Videos(item, videos))
+            });
+        }
     }
 }
 

@@ -44,6 +44,12 @@ jobs:
       - name: Compare the installed preview with the portable build
         working-directory: target/windows-preview
         run: |
+          $files = @('couchmates-rust-windows-x64-portable.7z', 'couchmates-rust-windows-setup.exe')
+          $checksums = Get-Content SHA256SUMS.txt
+          foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+            if ($checksums -notcontains "$hash  $file") { throw "Incorrect checksum for $file" }
+          }
           7z x couchmates-rust-windows-x64-portable.7z -oportable
           if ($LASTEXITCODE) { throw "Failed to unpack preview" }
           # The test binary resolves libmpv beside its own executable.
@@ -53,7 +59,10 @@ jobs:
             Where-Object { $_.executable -and $_.target.name -eq "couchmates_desktop" }
           if (-not $test) { throw "Missing desktop tests" }
           Copy-Item $test.executable portable/playback-test.exe
-          & ./portable/playback-test.exe --ignored --exact player::tests::embedded_video_decodes_and_reports_changes
+          $case = 'player::tests::embedded_video_decodes_and_reports_changes'
+          $available = & ./portable/playback-test.exe --ignored --exact $case --list
+          if ($LASTEXITCODE -or $available -notcontains "${case}: test") { throw "No matching native player test" }
+          & ./portable/playback-test.exe --ignored --exact $case
           Remove-Item portable/playback-test.exe
           if ($LASTEXITCODE) { throw "Bundled mpv playback test failed" }
           $dir = Join-Path $PWD "installed"
@@ -66,6 +75,8 @@ jobs:
             $installed = Get-FileHash -LiteralPath (Join-Path $dir $file)
             if ($installed.Hash -ne (Get-FileHash -LiteralPath $_.FullName).Hash) { throw "Mismatch in $file" }
           }
+          python ../../app/rust/windows/package.py --verify "$dir"
+          if ($LASTEXITCODE) { throw "Installed player validation failed" }
           $uninstall = Start-Process "$dir\unins000.exe" -ArgumentList $flags -Wait -PassThru
           if ($uninstall.ExitCode -or (Test-Path "$dir\couchmates-desktop.exe")) { throw "Uninstall failed" }
       - uses: actions/upload-artifact@v7

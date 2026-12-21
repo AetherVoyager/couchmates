@@ -1,10 +1,13 @@
 //! Account-scoped defaults. Never save media or Hub credentials with these.
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
+#[cfg(any(windows, test))]
+mod flutter;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(default)]
 pub struct Preferences {
+    pub check_updates: bool,
     pub autoplay: bool,
     pub resume: bool,
     pub volume: u8,
@@ -20,6 +23,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            check_updates: false,
             autoplay: true,
             resume: true,
             volume: 100,
@@ -97,6 +101,8 @@ impl Preferences {
             }
         }
         ui.add_space(12.);
+        #[cfg(any(windows, test))]
+        flutter::show(ui, self);
         if ui.button("Restore defaults").clicked() {
             *self = Self::default();
         }

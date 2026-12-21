@@ -1,3 +1,4 @@
+mod direct;
 use super::{Handle, Hub, check_grant, egui};
 use couchmates_core::api::VoiceTokenRequest;
 use livekit::prelude::*;
@@ -227,12 +228,20 @@ async fn run(
         _=tx.closed()=>return Ok(()),
         grant=hub.voice_token(&request)=>grant?,
     };
-    check_grant(&request.room, &grant)?;
+    let direct = grant.mode == couchmates_core::api::voice_mode::DIRECT;
+    if direct {
+        super::protocol::identity(&request.room, &grant)?;
+    } else {
+        check_grant(&request.room, &grant)?;
+    }
     let _lock = tokio::select! {
         _ = tx.closed() => return Ok(()),
         lock = DEVICE.lock() => lock,
     };
     let audio = PlatformAudio::new().map_err(|_| "No audio device available. Check your sound settings.")?;
+    if direct {
+        return direct::run(hub, request.room, grant, audio, tx, rx).await;
+    }
     let (room, mut events) = tokio::select! {
         _=tx.closed()=>return Ok(()),
         result=Room::connect(&grant.url,&grant.token,RoomOptions::default())=>result.map_err(|_|"Couldn’t connect to the voice server.")?,

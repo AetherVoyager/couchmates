@@ -1,6 +1,9 @@
-//! Embedded libmpv software renderer. All libmpv access stays on one thread.
+//! Embedded libmpv OpenGL and software renderers. All libmpv access stays on one thread.
 //! The interface uses seconds throughout. Poll finished() even while paused
 //! so that the native event queue is drained on window close.
+mod graphics;
+use crate::catalog::{Stream, StreamHeaders};
+pub use graphics::{install_graphics, shutdown_graphics};
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
 use std::ptr::{self, NonNull};
@@ -34,6 +37,10 @@ const DROPPED: u64 = 23;
 const AVSYNC: u64 = 24;
 const NORMALIZE: u64 = 26;
 const VERSION: u64 = 25;
+const HWDEC: u64 = 27;
+const VIDEO_CODEC: u64 = 28;
+const AUDIO_CODEC: u64 = 29;
+const COLORSPACE: u64 = 30;
 const STRING: c_int = 1;
 const FLAG: c_int = 3;
 const NODE: c_int = 6;
@@ -240,12 +247,18 @@ pub(crate) struct Controls {
     pub dropped: f64,
     pub avsync: f64,
     pub version: String,
+    pub hwdec: String,
+    pub video_codec: String,
+    pub audio_codec: String,
+    pub color_space: String,
     pub buffered: f64,
 }
 
 pub struct Player {
+    headers: StreamHeaders,
     pub(crate) subtitles: crate::subtitles::Search,
     renderer: Option<NonNull<c_void>>,
+    target: Option<graphics::Target>,
     pixels: Vec<u32>,
     size: [usize; 2],
     pub(crate) controls: Controls,
@@ -256,17 +269,41 @@ pub struct Player {
 
 impl Player {
     pub fn open(url: &str) -> Result<Self, String> {
+        Self::open_with_headers(url, &StreamHeaders::default())
+    }
+
+    pub fn open_stream(stream: &Stream) -> Result<Self, String> {
+        Self::open_with_headers(&stream.url, &stream.headers)
+    }
+
+    fn open_with_headers(url: &str, headers: &StreamHeaders) -> Result<Self, String> {
+        if let Some(target) = graphics::Target::new()
+            && let Ok(player) = Self::with_renderer(url, headers, Some(target), None)
+        {
+            return Ok(player);
+        }
+        Self::with_renderer(url, headers, None, None)
+    }
+
+    fn with_renderer(
+        url: &str,
+        headers: &StreamHeaders,
+        target: Option<graphics::Target>,
+        start: Option<f64>,
+    ) -> Result<Self, String> {
         let url = stream_url(url)?;
         static API: OnceLock<Result<Api, String>> = OnceLock::new();
         let api = API.get_or_init(Api::load).as_ref().map_err(Clone::clone)?;
         // SAFETY: fresh handle, owned exclusively by Player from this point.
         let handle = NonNull::new(unsafe { (api.create)() }).ok_or("Could not create the player.")?;
         let mut player = Self {
+            headers: headers.clone(),
             subtitles: Default::default(),
             api,
             handle,
             playback: Playback::default(),
             renderer: None,
+            target,
             pixels: Vec::new(),
             size: [0; 2],
             controls: Controls {
@@ -284,7 +321,7 @@ impl Player {
         for (key, value) in [
             (c"vo", c"libmpv"),
             (c"osc", c"no"),
-            (c"hwdec", c"no"),
+            (c"hwdec", if player.target.is_some() { c"auto-safe" } else { c"no" }),
             (c"tls-verify", c"yes"),
             (c"ytdl", c"no"),
             (c"title", c"Couchmates"),
@@ -294,17 +331,36 @@ impl Player {
                 return Err(format!("Unsupported mpv option: {}", key.to_string_lossy()));
             }
         }
+        let origin = headers.origin.as_ref().map(|o| format!("Origin: {o}"));
+        let start = start.map(|s| s.to_string());
+        for (key, value) in [
+            (c"user-agent", &headers.agent),
+            (c"referrer", &headers.referer),
+            (c"http-header-fields", &origin),
+            (c"start", &start),
+        ] {
+            let Some(value) = value else { continue };
+            let text = CString::new(value.as_str()).map_err(|_| "Invalid playback option.")?;
+            // SAFETY: mpv copies the option while both strings are alive, before initialization.
+            if unsafe { (api.option)(raw, key.as_ptr(), text.as_ptr()) } < 0 {
+                return Err("Unsupported stream options.".into());
+            }
+        }
         // SAFETY: initialize once before observing properties or sending commands.
         if unsafe { (api.initialize)(raw) } < 0 {
             return Err("Could not initialize video playback.".into());
         }
-        let mut renderer = ptr::null_mut();
-        let mut params = [Param::text(1, c"sw"), Param::end()];
-        // SAFETY: the terminated list and output storage live through creation.
-        if unsafe { (api.create_renderer)(&mut renderer, raw, params.as_mut_ptr()) } < 0 || renderer.is_null() {
-            return Err("Could not initialize the embedded video renderer.".into());
+        if let Some(target) = player.target.as_mut() {
+            player.renderer = Some(target.create(api, handle).ok_or("OpenGL initialization failed.")?);
+        } else {
+            let mut renderer = ptr::null_mut();
+            let mut params = [Param::text(1, c"sw"), Param::end()];
+            // SAFETY: the terminated list and output storage live through creation.
+            if unsafe { (api.create_renderer)(&mut renderer, raw, params.as_mut_ptr()) } < 0 || renderer.is_null() {
+                return Err("Could not initialize the embedded video renderer.".into());
+            }
+            player.renderer = NonNull::new(renderer);
         }
-        player.renderer = NonNull::new(renderer);
         for (tag, name, format) in [
             (POSITION, c"time-pos", DOUBLE),
             (DURATION, c"duration", DOUBLE),
@@ -329,6 +385,10 @@ impl Player {
             (DROPPED, c"frame-drop-count", DOUBLE),
             (AVSYNC, c"avsync", DOUBLE),
             (VERSION, c"mpv-version", STRING),
+            (HWDEC, c"hwdec-current", STRING),
+            (VIDEO_CODEC, c"video-format", STRING),
+            (AUDIO_CODEC, c"audio-codec-name", STRING),
+            (COLORSPACE, c"video-params/gamma", STRING),
             (BUFFERED, c"demuxer-cache-time", DOUBLE),
         ] {
             // SAFETY: the property names are static and formats follow client.h.
@@ -349,13 +409,45 @@ impl Player {
         unsafe { (self.api.command)(self.handle.as_ptr(), tag, argv.as_ptr()) >= 0 }
     }
 
+    pub fn uses_opengl(&self) -> bool {
+        self.target.is_some()
+    }
+
+    pub(crate) fn paint_gl(&mut self, ui: &eframe::egui::Ui, rect: eframe::egui::Rect) -> bool {
+        let (Some(target), Some(renderer)) = (&mut self.target, self.renderer) else {
+            return false;
+        };
+        if target.paint(self.api, renderer, ui, rect).is_ok() {
+            return true;
+        }
+        // A lost or unsupported framebuffer can leave mpv without a VO.
+        // Reopen only once with software, preserving playback position.
+        match Self::with_renderer(&self.subtitles.stream, &self.headers, None, self.playback.position) {
+            Ok(mut fallback) => {
+                fallback.set_paused(self.paused());
+                fallback.set_speed(self.speed());
+                fallback.set_volume(self.volume());
+                if self.controls.muted {
+                    fallback.toggle_mute();
+                }
+                fallback.set(c"sub-scale", self.controls.sub_scale);
+                *self = fallback;
+            }
+            Err(_) => {
+                self.playback.failed = true;
+                self.playback.ended = true;
+            }
+        }
+        false
+    }
+
     /// RGB0 (four bytes per pixel). The final byte must be ignored.
     /// Only redraw new frames or after a size change. Software output is
     /// capped by the caller to keep memory traffic bounded on UHD screens.
     pub(crate) fn render_frame(&mut self, size: [usize; 2]) -> Option<&[u32]> {
         let ctx = self.renderer?.as_ptr();
         let [w, h] = size;
-        if self.playback.ended || w == 0 || h == 0 || w > 1920 || h > 1920 {
+        if self.uses_opengl() || self.playback.ended || w == 0 || h == 0 || w > 1920 || h > 1920 {
             return None;
         }
         // SAFETY: the context is live, and all render calls are serialized on
@@ -531,11 +623,19 @@ impl Player {
                         if property.data.is_null() {
                             continue;
                         }
-                        if property.format == STRING && event.userdata == VERSION {
+                        if property.format == STRING {
                             // MPV_FORMAT_STRING stores a char ** valid for this event.
                             let ptr = *property.data.cast::<*const c_char>();
                             if !ptr.is_null() {
-                                self.controls.version = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                                let value = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                                match event.userdata {
+                                    VERSION => self.controls.version = value,
+                                    HWDEC => self.controls.hwdec = value,
+                                    VIDEO_CODEC => self.controls.video_codec = value,
+                                    AUDIO_CODEC => self.controls.audio_codec = value,
+                                    COLORSPACE => self.controls.color_space = value,
+                                    _ => {}
+                                }
                             }
                         } else if property.format == FLAG {
                             let flag = *property.data.cast::<c_int>() != 0;
@@ -637,7 +737,15 @@ mod tests {
             let (mut conn, _) = socket.accept().unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut buf = [0; 4096];
-            assert!(conn.read(&mut buf).unwrap() > 0);
+            let mut used = 0;
+            while !buf[..used].windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = conn.read(&mut buf[used..]).unwrap();
+                assert!(n > 0);
+                used += n;
+            }
+            assert!(
+                String::from_utf8_lossy(&buf[..used]).to_ascii_lowercase().contains("user-agent: couchmatesfixture")
+            );
             let mut video = b"YUV4MPEG2 W64 H48 F10:1 Ip A1:1 C420jpeg\n".to_vec();
             for _ in 0..10 {
                 video.extend_from_slice(b"FRAME\n");
@@ -646,7 +754,11 @@ mod tests {
             write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",video.len()).unwrap();
             conn.write_all(&video).unwrap();
         });
-        let mut p = Player::open(&url).unwrap();
+        let mut p = Player::open_with_headers(
+            &url,
+            &StreamHeaders { agent: Some("CouchmatesFixture".into()), ..Default::default() },
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut decoded = false;
         let mut observed = false;

@@ -22,6 +22,9 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
+#[cfg(any(windows, test))]
+mod session;
+
 const SIGNED_OUT: &str = "This device was signed out. Sign in again.";
 const INVALID_ADDRESS: &str = "Enter a Hub address without credentials, a query or a fragment.";
 const OFFLINE: &str = "Couldn't reach the Hub. Check the address and your connection.";
@@ -180,21 +183,29 @@ impl Hub {
 
     pub async fn login(address: &str, username: &str, password: &str) -> Result<Self, String> {
         let base = hub_address(address)?;
-        let client = Client::builder()
-            .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| OFFLINE)?;
+        let client = Self::session_client()?;
         let request = LoginRequest {
             username: username.trim().to_owned(),
             password: password.to_owned(),
             device_name: Some(format!("Couchmates Desktop ({})", std::env::consts::OS)),
         };
         let login: LoginResponse = send(None, client.post(endpoint(&base, paths::LOGIN)).json(&request)).await?;
-        if login.token.trim().is_empty() {
+        Self::authorized(client, base, &login.token)
+    }
+
+    fn session_client() -> Result<Client, String> {
+        Client::builder()
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| OFFLINE.to_owned())
+    }
+
+    fn authorized(client: Client, base: Url, token: &str) -> Result<Self, String> {
+        if token.trim().is_empty() {
             return Err(BAD_REPLY.into());
         }
-        let mut header = HeaderValue::from_str(&format!("Bearer {}", login.token)).map_err(|_| BAD_REPLY)?;
+        let mut header = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| BAD_REPLY)?;
         header.set_sensitive(true);
         Ok(Self { client, base, authorization: Arc::new(Mutex::new(Some(header))) })
     }

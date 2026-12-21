@@ -5,6 +5,8 @@ use tokio::runtime::Handle;
 
 #[cfg(feature = "livekit")]
 mod native;
+#[cfg(any(test, feature = "livekit"))]
+mod protocol;
 
 #[derive(Default)]
 pub struct Voice {
@@ -61,7 +63,7 @@ impl Voice {
 fn check_grant(code: &str, grant: &couchmates_core::api::VoiceTokenResponse) -> Result<(), &'static str> {
     use couchmates_core::{api::voice_mode, rules::room_for_watch_code};
     if grant.mode != voice_mode::LIVEKIT {
-        return Err("This Hub uses direct voice. This client supports LiveKit only.");
+        return Err("This invitation is not for LiveKit.");
     }
     if room_for_watch_code(code).as_deref() != Some(grant.room.as_str())
         || grant.token.trim().is_empty()
@@ -95,7 +97,8 @@ mod tests {
     fn direct_grants_never_reach_livekit() {
         let grant =
             serde_json::from_str(include_str!("../../../core/contract/voice_token_response_direct.json")).unwrap();
-        assert!(check_grant("abc-123", &grant).unwrap_err().contains("direct"));
+        assert!(check_grant("abc-123", &grant).is_err());
+        assert_eq!(protocol::identity("abc-123", &grant), Ok("u1:d1"));
     }
     #[test]
     fn detached_voice_is_silent() {

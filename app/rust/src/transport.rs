@@ -57,6 +57,9 @@ fn resolution(w: f32, h: f32) -> [usize; 2] {
 }
 
 fn picture(ui: &Ui, p: &mut Player, state: &mut Overlay, rect: Rect) {
+    if p.paint_gl(ui, rect) {
+        return;
+    }
     let points = ui.ctx().pixels_per_point();
     let size = resolution(rect.width() * points, rect.height() * points);
     if let Some(pixels) = p.render_frame(size) {

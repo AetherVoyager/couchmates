@@ -48,6 +48,9 @@ fn directory() -> Result<PathBuf, String> {
 
 type Opened = (Store, Vec<Item>, History<Item>);
 impl Store {
+    pub fn alerts_path(&self) -> PathBuf {
+        self.path.with_extension("requests.json")
+    }
     pub fn open(address: &str, config: &AppConfig) -> Result<Opened, String> {
         Self::open_in(&directory()?, address, config)
     }

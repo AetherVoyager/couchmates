@@ -166,9 +166,10 @@ pub fn landscape(ui: &Ui, r: Rect) {
 }
 
 /// Single-stroke symbols keep the rail legible with or without labels.
-pub fn navigation(ui: &mut Ui, name: &str, active: bool, compact: bool) -> bool {
+pub fn navigation(ui: &mut Ui, name: &str, active: bool, compact: bool, unread: usize) -> bool {
     let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
-    hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    let label = if unread > 0 { format!("{name}, {unread} updates") } else { name.to_string() };
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     let p = ui.painter();
     let ink = if active {
         ACCENT
@@ -243,7 +244,20 @@ pub fn navigation(ui: &mut Ui, name: &str, active: bool, compact: bool) -> bool 
     if !compact {
         p.text(r.left_center() + vec2(45., 0.), Align2::LEFT_CENTER, name, FontId::proportional(16.), ink);
     }
-    hit.on_hover_text(name).clicked()
+    if unread > 0 {
+        if compact {
+            p.circle_filled(r.right_top() + vec2(-6., 6.), 3.5, ACCENT);
+        } else {
+            p.text(
+                r.right_center() - vec2(10., 0.),
+                Align2::RIGHT_CENTER,
+                unread.to_string(),
+                FontId::monospace(14.),
+                ACCENT,
+            );
+        }
+    }
+    hit.on_hover_text(label).clicked()
 }
 
 /// Typeset missing poster art from the title. No request to an unrelated provider.

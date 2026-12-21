@@ -42,7 +42,15 @@ def stage_native(work, bundle):
     unpack_mpv(work / asset, bundle)
 
 
+def verify_files(bundle):
+    for name in (EXE, "app_icon.ico", "libmpv-2.dll", "libmpv-LICENSE.GPL", "LICENSE", "BricolageGrotesque-OFL.txt"):
+        path = bundle / name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty preview file: {name}")
+
+
 def verify_native(bundle):
+    verify_files(bundle)
     # Use a child process so Windows releases the DLL before cleanup.
     with os.add_dll_directory(str(bundle)):
         mpv = ctypes.CDLL(str(bundle / "libmpv-2.dll"))

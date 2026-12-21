@@ -1,5 +1,9 @@
 //! Open Watch Party v1, following https://github.com/edde746/openwatchparty/blob/main/spec/SPEC.md.
 //! The relay sees catalog identifiers only. Every guest resolves their own playable stream.
+mod discovery;
+mod follow;
+#[cfg(test)]
+mod relay_tests;
 mod transport;
 use crate::{
     catalog::{Item, Video},
@@ -116,6 +120,10 @@ pub struct Room {
     peer: String,
     snapshot: Value,
     clock: Option<Clock>,
+    reconnecting: bool,
+    follow: follow::Follow,
+    descriptor: Value,
+    commanded_speed: Option<f64>,
     media: Option<RoomMedia>,
     duration: u64,
     shared: Option<String>,
@@ -157,6 +165,9 @@ impl Room {
             .is_some_and(|people| people.iter().any(|p| p["peerId"] == self.peer && p["host"] == true))
     }
     fn send(&mut self, msg: Value) {
+        if self.reconnecting {
+            return;
+        }
         if self.link.as_ref().is_some_and(|l| l.commands.try_send(msg).is_err()) {
             self.message = Some("The connection is busy. Try again.");
         }
@@ -200,7 +211,7 @@ impl Room {
                         ui.ctx().copy_text(formatted);
                     }
                 });
-                if self.clock.is_none() {
+                if self.reconnecting {
                     ui.spinner();
                     ui.label("Reconnecting…");
                 }
@@ -301,8 +312,12 @@ impl Room {
                     return None;
                 }
                 Event::Reconnecting => {
-                    self.clock = None;
+                    self.reconnecting = true;
                     self.previous = None;
+                    continue;
+                }
+                Event::ClockUpdate(clock) => {
+                    self.clock = Some(clock);
                     continue;
                 }
                 Event::Message(msg, clock) => (msg, clock),
@@ -312,6 +327,12 @@ impl Room {
                 Some("joined") => {
                     self.peer = msg["you"]["peerId"].as_str().unwrap_or_default().into();
                     self.last_status = None;
+                    self.reconnecting = false;
+                    self.previous = None;
+                    self.settling = None;
+                    if self.shared.as_deref() != msg["media"]["ext"]["app.couchmates"]["stream"].as_str() {
+                        self.shared = None;
+                    }
                     msg["room"].take()
                 }
                 Some("room") => {
@@ -326,7 +347,12 @@ impl Room {
                 }
                 _ => continue,
             };
-            if snapshot["epoch"] != self.snapshot["epoch"] {
+            if snapshot["epoch"] != self.snapshot["epoch"]
+                || (msg["type"] == "joined" && msg["media"] != self.descriptor)
+            {
+                self.descriptor = msg["media"].clone();
+                self.follow = follow::Follow::default();
+                self.commanded_speed = None;
                 self.previous = None;
                 self.settling = None;
                 self.accepted = false;
@@ -339,6 +365,10 @@ impl Room {
                 }
                 open = self.media.clone().filter(|m| self.shared.as_ref() != Some(&m.stream_id));
                 self.pending = open.is_some();
+            }
+            if self.snapshot["holdRev"] != snapshot["holdRev"] || self.snapshot["phase"] != snapshot["phase"] {
+                self.settling = None;
+                self.previous = None;
             }
             self.snapshot = snapshot;
         }
@@ -365,7 +395,8 @@ impl Room {
         ctx.request_repaint_after(Duration::from_millis(if active.is_some() { 100 } else { 1000 }));
         let Some((item, video, player)) = active else {
             self.previous = None;
-            if self.shared.take().is_some() && self.host() {
+            self.follow = follow::Follow::default();
+            if !self.reconnecting && self.shared.take().is_some() && self.host() {
                 self.send(json!({"type":"clearMedia"}));
             }
             if self.unavailable {
@@ -388,7 +419,7 @@ impl Room {
         let ms = (duration * 1000.).round() as u64;
         let matches = self.media.as_ref().is_some_and(|m| m.id == item.id && m.stream_id == video.id);
         if !matches {
-            if self.host() && !self.pending && self.shared.as_ref() != Some(&video.id) {
+            if !self.reconnecting && self.host() && !self.pending && self.shared.as_ref() != Some(&video.id) {
                 let media = RoomMedia {
                     kind: item.kind.clone(),
                     id: item.id.clone(),
@@ -421,11 +452,15 @@ impl Room {
         let now = Instant::now();
         let previous = self.previous.replace((now, position, paused, speed));
         let correcting = self.settling.is_some_and(|at| now < at);
-        let drift = (position - goal.min(duration)).abs();
-        let seeking = drift > if pause { 0.25 } else { 0.9 };
+        let plan = self.follow.step(now, (goal, pause, rate), position, paused, duration);
+        if self.snapshot["phase"] == "playing" && pause {
+            let delay = self.snapshot["atMs"].as_u64().unwrap_or_default().saturating_sub(clock.now());
+            ctx.request_repaint_after(Duration::from_millis(delay));
+        }
         if !correcting {
             let mut acted = false;
             if let Some((when, old, was_paused, was_speed)) = previous
+                && !self.reconnecting
                 && (self.host() || self.snapshot["control"] == "everyone")
             {
                 let expected = old + if was_paused { 0. } else { when.elapsed().as_secs_f64() * was_speed };
@@ -436,34 +471,44 @@ impl Room {
                         json!({"type":"play"})
                     });
                     acted = true;
-                } else if (position - expected).abs() > 1.2 && seeking && (position - old).abs() > 1. {
+                } else if (position - expected).abs() > 1.2
+                    && (position - goal).abs() > 1.
+                    && (position - old).abs() > 1.
+                {
                     self.send(json!({"type":"seek","positionMs":(position*1000.) as u64}));
                     acted = true;
-                } else if (speed - was_speed).abs() > 0.001 && (speed - rate).abs() > 0.001 {
+                } else if (speed - was_speed).abs() > 0.001
+                    && (speed - rate).abs() > 0.001
+                    && self.commanded_speed.is_none_or(|s| (speed - s).abs() > 0.001)
+                {
                     self.send(json!({"type":"rate","rate":speed.clamp(0.5,2.)}));
                     acted = true;
                 }
             }
-            if !acted {
-                if paused != pause {
-                    player.set_paused(pause);
-                    acted = true;
-                }
-                if seeking {
-                    player.seek_to(goal.min(duration));
-                    acted = true;
-                }
-                if (speed - rate).abs() > 0.001 {
-                    player.set_speed(rate);
-                    acted = true;
-                }
-            }
             if acted {
+                self.follow = follow::Follow::default();
                 self.settling = Some(now + Duration::from_millis(450));
+            } else {
+                if plan.pause && !paused {
+                    player.set_paused(true);
+                }
+                if (speed - plan.speed).abs() > 0.001 {
+                    self.commanded_speed = Some(plan.speed);
+                    player.set_speed(plan.speed);
+                }
+                if let Some(target) = plan.seek {
+                    player.seek_to(target);
+                }
+                if !plan.pause && paused {
+                    player.set_paused(false);
+                }
+                if paused != plan.pause || plan.seek.is_some() {
+                    self.previous = None;
+                }
             }
         }
         self.status(
-            if seeking { "loading" } else { "ready" },
+            plan.status,
             json!({"state":if self.mismatch{"mismatched"}else{"matched"},"deltaMs":ms as i64-self.duration as i64}),
         );
         None

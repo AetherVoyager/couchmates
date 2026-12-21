@@ -11,7 +11,7 @@ serde_json.workspace = true
 url.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time", "macros"] }
 reqwest = { version = "0.13", default-features = false, features = ["json","rustls"] }
-eframe = { version = "0.38.1", default-features = false, features = ["accesskit","clipboard","default_fonts","glow","x11","wayland"] }
+eframe = { version = "0.38.1", default-features = false, features = ["links","accesskit","clipboard","default_fonts","glow","x11","wayland"] }
 image = { version = "0.25", default-features = false, features = ["jpeg","png","webp"] }
 libloading = "0.9"
 sha2.workspace = true
@@ -19,3 +19,19 @@ livekit = { version = "0.14.0", features = ["rustls-tls-webpki-roots"], optional
 tokio-tungstenite = {version = "0.30", features=["rustls-tls-webpki-roots"]}
 futures-util = {workspace=true,features=["sink"]}
 base64.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring-core = "1.1"
+windows-native-keyring-store = "1.1"
+winit = { version = "0.30.13", default-features = false }
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging","Win32_Foundation"] }
+
+[target.'cfg(all(target_os="linux",target_env="gnu"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(all(windows,target_arch="x86_64"))'.dependencies]
+semver = "1"
+
+[dev-dependencies]
+semver = "1"

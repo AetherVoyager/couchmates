@@ -1,5 +1,9 @@
 //! Stremio catalog and stream discovery. No Hub token is sent to any provider.
+mod discovery;
+pub(crate) use discovery::announced;
+mod credits;
 use couchmates_core::api::AppConfig;
+pub use credits::CreditPanel;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +28,7 @@ struct Catalog {
     kind: String,
     skip: usize,
     pageable: bool,
+    primary: bool,
 }
 
 #[derive(Clone)]
@@ -34,6 +39,9 @@ pub struct Item {
     pub description: String,
     pub subtitle: String,
     pub cast: Vec<String>,
+    pub year: Option<String>,
+    pub in_library: bool,
+    credits: Box<credits::Metadata>,
     pub poster: Option<String>,
     pub background: Option<String>,
     providers: Arc<Providers>,
@@ -45,6 +53,8 @@ pub struct Video {
     pub kind: String,
     pub title: String,
     pub season: Option<u64>,
+    pub episode: Option<u64>,
+    pub released: Option<String>,
     pub overview: String,
     providers: Arc<Providers>,
 }
@@ -53,6 +63,52 @@ pub struct Video {
 pub struct Stream {
     pub title: String,
     pub url: String,
+    pub(crate) headers: StreamHeaders,
+}
+
+// mpv may reuse these for redirected media, segments and external tracks.
+// Only accept public playback hints, never authorization or cookies.
+#[derive(Clone, Default)]
+pub(crate) struct StreamHeaders {
+    pub agent: Option<String>,
+    pub referer: Option<String>,
+    pub origin: Option<String>,
+}
+impl StreamHeaders {
+    fn parse(input: &Value) -> Option<Self> {
+        let mut out = Self::default();
+        if input.is_null() {
+            return Some(out);
+        }
+        for (key, value) in input.as_object()? {
+            let value = value.as_str()?;
+            if value.is_empty() || value.len() > 1024 || !value.bytes().all(|b| (32..=126).contains(&b)) {
+                return None;
+            }
+            let slot = match key.to_ascii_lowercase().as_str() {
+                "user-agent" => &mut out.agent,
+                "referer" | "referrer" | "origin" if http_url(value) => {
+                    let url = Url::parse(value).ok()?;
+                    if url.query().is_some() || url.fragment().is_some() {
+                        return None;
+                    }
+                    if key.eq_ignore_ascii_case("origin") {
+                        if value != url.origin().ascii_serialization() {
+                            return None;
+                        }
+                        &mut out.origin
+                    } else {
+                        &mut out.referer
+                    }
+                }
+                _ => return None,
+            };
+            if slot.replace(value.to_owned()).is_some() {
+                return None;
+            }
+        }
+        Some(out)
+    }
 }
 
 #[derive(Clone)]
@@ -242,7 +298,10 @@ impl Providers {
 }
 
 async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, String> {
-    let configured = Providers::configured(config)?;
+    let mut configured = Providers::configured(config)?;
+    if query.is_some() {
+        Arc::make_mut(&mut configured).add_discovery();
+    }
     if configured.sources.is_empty() {
         return Err("No catalog connected. Ask your host to configure an add-on.".into());
     }
@@ -285,9 +344,14 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
                     kind: kind.into(),
                     skip: 0,
                     pageable,
+                    primary: source.extra_name.is_none(),
                 });
             }
-            titles.push((row, kind.to_owned()));
+            if query.is_some() {
+                let group = source.extra_name.as_deref().unwrap_or("In library");
+                row.title = format!("{group}   ·   {label}");
+            }
+            titles.push((row, kind.to_owned(), source.extra_name.is_none()));
             urls.push(endpoint);
         }
     }
@@ -301,9 +365,9 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
         }));
     }
     let pages = fetch_all(&providers.client, urls, false).await;
-    let mut seen = HashSet::new();
-    let mut rows = Vec::new();
-    for ((mut row, kind), result) in titles.into_iter().zip(pages) {
+    let mut seen = discovery::Matches::default();
+    let mut rows: Vec<Row> = Vec::new();
+    for ((mut row, kind, primary), result) in titles.into_iter().zip(pages) {
         let page = match result {
             Ok(p) => p,
             Err(e) => {
@@ -315,13 +379,23 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
         row.items = entries
             .iter()
             .filter_map(|m| Item::parse(&providers, &kind, m))
-            .filter(|item| query.is_none() || seen.insert((item.kind.clone(), item.id.clone())))
+            .map(|mut item| {
+                item.in_library = primary;
+                item
+            })
+            .filter(|item| query.is_none() || seen.include(item))
             .collect();
         if let Some(c) = &mut row.catalog {
             c.skip = entries.len();
             row.has_more = c.pageable && !row.items.is_empty();
         }
         if !row.items.is_empty() {
+            if query.is_some()
+                && let Some(previous) = rows.iter_mut().find(|r| r.title == row.title)
+            {
+                previous.items.extend(row.items);
+                continue;
+            }
             rows.push(row);
         }
     }
@@ -371,7 +445,7 @@ impl Row {
         let url = if params.is_empty() {
             c.endpoint.clone()
         } else {
-            format!("{}/{}.json", c.endpoint.trim_end_matches(".json"), params)
+            format!("{}/{}.json", c.endpoint.strip_suffix(".json").unwrap_or(&c.endpoint), params)
         };
         let page = get(c.providers.client.clone(), url, false).await?;
         let entries = list(&page["metas"]);
@@ -382,6 +456,10 @@ impl Row {
             entries
                 .iter()
                 .filter_map(|m| Item::parse(&c.providers, &c.kind, m))
+                .map(|mut item| {
+                    item.in_library = c.primary;
+                    item
+                })
                 .filter(|i| seen.insert((i.kind.clone(), i.id.clone()))),
         );
         row.genre = genre.map(str::to_owned);
@@ -410,6 +488,9 @@ impl SavedItem {
             description: String::new(),
             subtitle: String::new(),
             cast: Vec::new(),
+            year: None,
+            in_library: false,
+            credits: Default::default(),
             poster: None,
             background: None,
             providers: providers.clone(),
@@ -483,6 +564,8 @@ impl Item {
         if !subtitle.is_empty() {
             self.subtitle = subtitle;
         }
+        self.year = discovery::year(m).or_else(|| self.year.take());
+        self.credits.update(m);
         let cast = values(m, "cast", "Cast");
         if !cast.is_empty() {
             self.cast = cast;
@@ -509,6 +592,8 @@ impl Item {
                         id: id.into(),
                         title,
                         season,
+                        episode,
+                        released: field(v, "released").map(str::to_owned),
                         overview,
                         kind: self.kind.clone(),
                         providers: self.providers.clone(),
@@ -561,6 +646,8 @@ impl Item {
             title: item.name.clone(),
             kind: item.kind.clone(),
             season: None,
+            episode: None,
+            released: None,
             overview: String::new(),
             providers,
         };
@@ -577,14 +664,11 @@ fn parse_stream(entry: &Value, source: Option<&str>) -> Option<Stream> {
     {
         return None;
     }
-    // The player adapter has no transport for custom request headers yet.
-    if hints["proxyHeaders"]["request"].as_object().is_some_and(|h| !h.is_empty()) {
-        return None;
-    }
+    let headers = StreamHeaders::parse(&hints["proxyHeaders"]["request"])?;
     let name = field(entry, "name").unwrap_or("Play");
     let detail = field(entry, "title").or_else(|| field(entry, "description")).or_else(|| field(hints, "filename"));
     let title = [source, Some(name), detail].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    Some(Stream { title, url: url.into() })
+    Some(Stream { title, url: url.into(), headers })
 }
 
 impl Video {
@@ -740,5 +824,29 @@ mod tests {
         assert_eq!(streams.len(), 1);
         assert_eq!(streams[0].url, "https://example.org/video");
         server.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn restricts_stream_headers_to_public_playback_hints() {
+        let hints = StreamHeaders::parse(
+            &json!({"User-Agent":"Test/1","Referer":"https://example.org/","origin":"https://example.org"}),
+        )
+        .unwrap();
+        assert_eq!(hints.agent.as_deref(), Some("Test/1"));
+        for bad in [
+            json!({"Authorization":"Bearer abc"}),
+            json!({"Cookie":"sid=123"}),
+            json!({"ORIGIN":"https://example.org/path"}),
+            json!({"referer":"https://x.test/?token=123"}),
+            json!({"User-Agent":"ok\r\nX: bad"}),
+            json!({"user-agent":"A","User-Agent":"B"}),
+        ] {
+            assert!(StreamHeaders::parse(&bad).is_none());
+        }
     }
 }

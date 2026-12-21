@@ -16,7 +16,7 @@ use url::Url;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const OFFLINE: &str = "Couldn't reach the watch party relay.";
-const RELAYS: [(&str, &str); 3] = [
+pub(super) const RELAYS: [(&str, &str); 3] = [
     ("2345678", "wss://na.relay.openwatch.party/v1/ws"),
     ("9ABCDEF", "wss://eu.relay.openwatch.party/v1/ws"),
     ("GHJKMNP", "wss://asia.relay.openwatch.party/v1/ws"),
@@ -43,15 +43,7 @@ fn endpoints(base: Option<&str>, code: Option<&str>) -> Result<Vec<String>, &'st
         url.set_path(&format!("{}/v1/ws", url.path().trim_end_matches('/')));
         return Ok(vec![url.into()]);
     }
-    let urls: Vec<_> = RELAYS
-        .iter()
-        .filter(|(prefix, _)| code.is_none_or(|c| c.starts_with(|ch| prefix.contains(ch))))
-        .map(|(_, url)| url.to_string())
-        .collect();
-    if urls.is_empty() {
-        return Err("No public relay serves that code. Check the code or your Hub settings.");
-    }
-    Ok(urls)
+    Ok(super::discovery::route(code))
 }
 
 #[derive(Clone, Copy)]
@@ -112,6 +104,7 @@ async fn race(urls: &[String]) -> Option<(String, Socket, Clock)> {
 
 pub(super) enum Event {
     Message(Value, Clock),
+    ClockUpdate(Clock),
     Reconnecting,
     Failed(&'static str),
 }
@@ -138,8 +131,16 @@ struct Worker {
     commands: mpsc::Receiver<Value>,
     events: mpsc::Sender<Event>,
     resume: Option<Value>,
+    connected: bool,
+    public: bool,
 }
 
+enum DropReason {
+    Network,
+    Final(&'static str),
+    Full,
+    Missing,
+}
 impl Worker {
     async fn post(&self, event: Event) -> Result<(), ()> {
         self.events.send(event).await.map_err(|_| ())?;
@@ -147,15 +148,15 @@ impl Worker {
         Ok(())
     }
 
-    // Ok means leave, Err(None) means a transient network failure.
-    async fn session(&mut self, mut socket: Socket, clock: Clock, hello: &Value) -> Result<(), Option<&'static str>> {
-        send(&mut socket, self.resume.as_ref().unwrap_or(hello).clone()).await.map_err(|_| None)?;
+    // A resume is always pinned to the original WebSocket endpoint.
+    async fn session(&mut self, mut socket: Socket, clock: Clock, hello: &Value) -> Result<(), DropReason> {
+        send(&mut socket, self.resume.as_ref().unwrap_or(hello).clone()).await.map_err(|_| DropReason::Network)?;
         let mut samples = vec![clock];
         let mut best = clock;
         let mut ping = 1_u64;
         let mut sent = Instant::now();
         let mut last = sent;
-        let mut joined = false;
+        self.connected = false;
         loop {
             let interval = if ping < 3 { 500 } else { 5000 };
             tokio::select! {
@@ -164,23 +165,23 @@ impl Worker {
                     return Ok(());
                 }
                 _=sleep(Duration::from_millis(interval).saturating_sub(sent.elapsed()))=>{
-                    if last.elapsed()>=Duration::from_secs(15) || (!joined && clock.at.elapsed()>=Duration::from_secs(10)){return Err(None)}
+                    if last.elapsed()>=Duration::from_secs(15) || (!self.connected && clock.at.elapsed()>=Duration::from_secs(10)){return Err(DropReason::Network)}
                     ping+=1;
                     sent=Instant::now();
-                    send(&mut socket,json!({"type":"ping","id":ping})).await.map_err(|_|None)?;
+                    send(&mut socket,json!({"type":"ping","id":ping})).await.map_err(|_|DropReason::Network)?;
                 }
-                command=self.commands.recv(),if joined=>{
+                command=self.commands.recv(),if self.connected=>{
                     let Some(mut msg)=command else {
                         let _=send(&mut socket,json!({"type":"leave"})).await;
                         return Ok(())
                     };
                     if msg["type"]=="status"{msg["rttMs"]=best.rtt.into();}
-                    send(&mut socket,msg).await.map_err(|_|None)?;
+                    send(&mut socket,msg).await.map_err(|_|DropReason::Network)?;
                 }
                 incoming=socket.next()=>{
-                    let Some(Ok(msg))=incoming else {return Err(None)};
+                    let Some(Ok(msg))=incoming else {return Err(DropReason::Network)};
                     if matches!(&msg,Message::Close(Some(frame)) if u16::from(frame.code)==4000){
-                        return Err(Some("The room was resumed on another connection."));
+                        return Err(DropReason::Final("The room was resumed on another connection."));
                     }
                     let Message::Text(text)=msg else {continue};
                     let Ok(mut value)=serde_json::from_str::<Value>(&text) else {continue};
@@ -192,22 +193,35 @@ impl Worker {
                                 if samples.len()==8{samples.remove(0);}
                                 samples.push(sample);
                                 best=*samples.iter().min_by_key(|c|c.rtt).unwrap();
+                                if self.connected{self.post(Event::ClockUpdate(best)).await.map_err(|_|DropReason::Network)?;}
                             }
                         }
-                        Some("joined") if !joined=>{
-                            if !value["you"]["peerId"].is_string() || !value["you"]["token"].is_string() || value["room"]["code"]!=value["code"] { return Err(Some(OFFLINE)); }
-                            let code=value["code"].as_str().filter(|s|super::normalize(s).as_deref()==Some(*s)).ok_or(Some(OFFLINE))?;
+                        Some("joined") if !self.connected=>{
+                            let request=self.resume.as_ref().unwrap_or(hello);
+                            if request.get("code").is_some_and(|code|code!=&value["code"])||request.get("peerId").is_some_and(|peer|peer!=&value["you"]["peerId"]) {return Err(DropReason::Network)}
+                            if !value["you"]["peerId"].is_string() || !value["you"]["token"].is_string() || value["room"]["code"]!=value["code"] { return Err(DropReason::Network); }
+                            let code=value["code"].as_str().filter(|s|super::normalize(s).as_deref()==Some(*s)).ok_or(DropReason::Network)?;
                             self.resume=Some(json!({"type":"resume","code":code,"peerId":value["you"]["peerId"],"token":value["you"]["token"]}));
                             value["you"]["token"]=Value::Null;
-                            joined=true;
+                            if self.public {tokio::spawn(super::discovery::refresh(false));}
+                            self.connected=true;
                         }
-                        Some("closed")=>return Err(Some("The room closed.")),
-                        Some("error") if !joined=>return Err(Some(error(&value["code"]))),
-                        Some("room") if joined && value["code"]==self.resume.as_ref().unwrap()["code"]=>{},
-                        Some("error") if joined=>{},
+                        Some("closed")=>return Err(DropReason::Final("The room closed.")),
+                        Some("error") if !self.connected=>{
+                            let reason=match value["code"].as_str(){
+                                Some("client_blocked"|"resume_failed")=>DropReason::Final(error(&value["code"])),
+                                _ if self.resume.is_some()=>DropReason::Network,
+                                Some("relay_full") if hello["type"]=="create"=>DropReason::Full,
+                                Some("room_not_found")=>DropReason::Missing,
+                                _=>DropReason::Final(error(&value["code"])),
+                            };
+                            return Err(reason)
+                        }
+                        Some("room") if self.connected && value["code"]==self.resume.as_ref().unwrap()["code"]=>{},
+                        Some("error") if self.connected=>{},
                         _=>continue,
                     }
-                    self.post(Event::Message(value,best)).await.map_err(|_|None)?;
+                    self.post(Event::Message(value,best)).await.map_err(|_|DropReason::Network)?;
                 }
             }
         }
@@ -215,40 +229,73 @@ impl Worker {
 
     async fn run(&mut self, mut urls: Vec<String>, hello: Value) -> Result<(), &'static str> {
         let mut deadline = None;
-        let mut wait = 1;
+        let mut backoff = 500u64;
+        let mut refreshed = false;
         loop {
+            if urls.is_empty() {
+                if self.public && !refreshed {
+                    super::discovery::refresh(true).await;
+                    refreshed = true;
+                    urls = super::discovery::route(hello["code"].as_str());
+                }
+                if urls.is_empty() {
+                    return Err("No relay serves that room code.");
+                }
+            }
             let opened = tokio::select! {
                 _=self.events.closed()=>return Ok(()),
                 result=timeout(Duration::from_secs(8),race(&urls))=>result.ok().flatten(),
             };
             if let Some((url, socket, clock)) = opened {
-                urls = vec![url];
                 while self.commands.try_recv().is_ok() {}
+                self.connected = false;
                 match self.session(socket, clock, &hello).await {
                     Ok(()) => return Ok(()),
-                    Err(Some(reason)) => return Err(reason),
-                    Err(None) if self.resume.is_none() => return Err(OFFLINE),
-                    Err(None) => {}
+                    Err(DropReason::Final(reason)) => return Err(reason),
+                    Err(DropReason::Full) => {
+                        urls.retain(|u| u != &url);
+                        if urls.is_empty() {
+                            return Err("The watch party relays are full.");
+                        }
+                        continue;
+                    }
+                    Err(DropReason::Missing) => {
+                        if self.public && !refreshed {
+                            refreshed = true;
+                            super::discovery::refresh(true).await;
+                            urls = super::discovery::route(hello["code"].as_str());
+                            if !urls.is_empty() && !urls.contains(&url) {
+                                continue;
+                            }
+                        }
+                        return Err("Room not found. Check the code.");
+                    }
+                    Err(DropReason::Network) if self.resume.is_none() => return Err(OFFLINE),
+                    Err(DropReason::Network) => {}
                 }
-                if clock.at.elapsed() > Duration::from_secs(15) {
-                    deadline = None;
-                    wait = 1;
+                urls = vec![url];
+                if self.connected {
+                    deadline = Some(Instant::now() + Duration::from_secs(300));
+                    backoff = 500;
+                    self.post(Event::Reconnecting).await.map_err(|_| OFFLINE)?;
                 }
             } else if self.resume.is_none() {
                 return Err(OFFLINE);
             }
-            if deadline.is_none() {
-                self.post(Event::Reconnecting).await.map_err(|_| OFFLINE)?;
-                deadline = Some(Instant::now() + Duration::from_secs(290));
-            }
-            if deadline.is_some_and(|t| Instant::now() >= t) {
-                return Err(OFFLINE);
-            }
+            let end = deadline.ok_or(OFFLINE)?;
+            // Spread retry bursts after a relay restart. No security property depends on the jitter.
+            let jitter =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos()
+                    as u64;
+            let wait = Duration::from_millis(backoff / 2 + jitter % (backoff / 2));
             tokio::select! {
                 _=self.events.closed()=>return Ok(()),
-                _=sleep(Duration::from_secs(wait))=>{},
+                _=sleep(wait.min(end.saturating_duration_since(Instant::now())))=>{},
             }
-            wait = (wait * 2).min(10);
+            if Instant::now() >= end {
+                return Err(OFFLINE);
+            }
+            backoff = (2 * backoff).min(8000);
         }
     }
 }
@@ -262,7 +309,14 @@ pub(super) fn connect(
     let urls = endpoints(base, code.as_deref())?;
     let (commands, inbox) = mpsc::channel(32);
     let (sender, events) = mpsc::channel(32);
-    let mut worker = Worker { ctx, commands: inbox, events: sender, resume: None };
+    let mut worker = Worker {
+        ctx,
+        commands: inbox,
+        events: sender,
+        resume: None,
+        public: base.is_none_or(|s| s.trim().is_empty()),
+        connected: false,
+    };
     let mut hello = json!({"type":"create","client":concat!("Couchmates/",env!("CARGO_PKG_VERSION")),"name":name});
     if let Some(code) = code {
         hello["type"] = "join".into();
