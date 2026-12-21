@@ -1,5 +1,6 @@
 //! Each open player owns its search, so a late download can never attach
 //! itself to the next episode. Hub credentials stay in the Hub client.
+mod lookup;
 use crate::hub::Hub;
 use couchmates_core::api::{SubtitleDownloadRequest, SubtitleResult, SubtitleSearchRequest};
 use eframe::egui::{self, Ui};
@@ -8,10 +9,13 @@ use tokio::sync::oneshot;
 enum Reply {
     Results(Vec<SubtitleResult>),
     Download(String, String),
+    Free(Vec<lookup::Track>),
 }
 
 #[derive(Default)]
 pub(crate) struct Search {
+    pub stream: String,
+    free: Vec<lookup::Track>,
     query: String,
     language: Option<String>,
     results: Vec<SubtitleResult>,
@@ -67,6 +71,12 @@ impl Search {
         self.pending = None;
         match result {
             Ok(Reply::Download(url, title)) => return Some((url, title)),
+            Ok(Reply::Free(tracks)) => {
+                self.message =
+                    if tracks.is_empty() { "No matches. Try another language." } else { "Free OpenSubtitles add-on" }
+                        .into();
+                self.free = tracks;
+            }
             Ok(Reply::Results(mut results)) => {
                 results.sort_by_key(|s| (!s.hash_match, std::cmp::Reverse(s.downloads)));
                 self.message = if results.is_empty() {
@@ -98,21 +108,35 @@ impl Search {
             return;
         }
         if ui.button("Search").clicked() || submit {
-            let request = request_for(request.clone(), &self.query, language);
+            let mut request = request_for(request.clone(), &self.query, language);
+            let stream = self.stream.clone();
+            self.free.clear();
             let hub = hub.clone();
             self.message.clear();
             self.results.clear();
             self.start(ui, async move {
+                if request.hash.is_none() && request.imdb.is_some() {
+                    request.hash = lookup::file_match(&stream).await;
+                }
                 let reply = hub.search_subtitles(&request).await?;
                 if !reply.available {
-                    return Err("Online search needs an OpenSubtitles key on your Hub.".into());
+                    return lookup::fallback(&request).await.map(Reply::Free);
                 }
                 Ok(Reply::Results(reply.results))
             });
             return;
         }
-        if !self.results.is_empty() && ui.button("Close results").clicked() {
+        if (!self.results.is_empty() || !self.free.is_empty()) && ui.button("Close results").clicked() {
+            self.free.clear();
             self.results.clear();
+        }
+        for row in &self.free {
+            if ui.add(egui::Button::new(&row.label).wrap()).clicked() {
+                let url = row.url.clone();
+                let label = row.label.clone();
+                self.start(ui, async move { Ok(Reply::Download(url, label)) });
+                return;
+            }
         }
         for row in &self.results {
             let title = description(row);

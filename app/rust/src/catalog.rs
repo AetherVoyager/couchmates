@@ -82,7 +82,7 @@ fn number(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
 
-fn http_url(value: &str) -> bool {
+pub(crate) fn http_url(value: &str) -> bool {
     !value.contains(char::is_control)
         && Url::parse(value).is_ok_and(|u| {
             matches!(u.scheme(), "http" | "https") && u.has_host() && u.username().is_empty() && u.password().is_none()
@@ -123,7 +123,7 @@ fn segment(input: &str) -> String {
     url::form_urlencoded::byte_serialize(input.as_bytes()).collect::<String>().replace('+', "%20").replace("%3A", ":")
 }
 
-async fn get(client: Client, url: String, allow_missing: bool) -> Result<Value, String> {
+pub(crate) async fn get(client: Client, url: String, allow_missing: bool) -> Result<Value, String> {
     let mut response = client
         .get(url)
         .header("Accept", "application/json")

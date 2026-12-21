@@ -246,6 +246,7 @@ impl Player {
             size: [0; 2],
             controls: Controls { speed: 1., sub_scale: 1., volume: 100., ..Controls::default() },
         };
+        player.subtitles.stream = url.to_string_lossy().into_owned();
         let raw = handle.as_ptr();
         for (key, value) in [
             (c"vo", c"libmpv"),
@@ -379,7 +380,9 @@ impl Player {
         }
         if let Some(path) = drop {
             // Dropping a file supersedes an outstanding online request.
+            let stream = std::mem::take(&mut self.subtitles.stream);
             self.subtitles = Default::default();
+            self.subtitles.stream = stream;
             if let Some(file) = local_subtitle(path) {
                 self.add_subtitle(file, path.file_name().and_then(|f| f.to_str()).unwrap_or("Local subtitle"));
             } else {

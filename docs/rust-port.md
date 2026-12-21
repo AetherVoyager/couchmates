@@ -20,7 +20,7 @@ Use a test Hub account. Prefer HTTPS. A bare hostname defaults to HTTPS. Sign ou
 | --- | --- | --- |
 | Account | Login, config, logout, device revocation on 401, profile name and password, preview, upload and remove profile photos, sign out other devices | Secure session restoration, updater |
 | Browse | Genre filters, paged catalogs, supported provider search, title metadata, cast, episode seasons, account-scoped lists and progress | Cross-catalog discovery, full credit lists, Flutter preference migration, accessibility testing |
-| Playback | Embedded libmpv software frames up to 1080p, track selection, speed, volume, chapter navigation, buffered timeline, seek preview, subtitle scale and sync, Hub subtitle search, local SRT/ASS drops, solo autoplay | Windows hardware decoding, HDR, refresh rate, free subtitle provider fallback, file hashes, header-dependent streams and media keys |
+| Playback | Embedded libmpv software frames up to 1080p, track selection, speed, volume, chapter navigation, buffered timeline, seek preview, subtitle scale and sync, Hub subtitle search, file matching, free OpenSubtitles fallback, local SRT/ASS drops, solo autoplay | Windows hardware decoding, HDR, refresh rate, header-dependent streams and media keys |
 | Social | Requests, joining and withdrawal, WebSocket chat with polling fallback, presence, Open Watch Party WebSocket sync, optional LiveKit voice and ducking | Direct voice, gain sliders, request alerts and upcoming releases, live multi-device verification |
 | Integration | Account-specific playback, language, poster and voice ducking settings, Trakt and Simkl linking and scrobbling, [Windows preview packaging](rust-windows.md) | Windows runner validation and hardware tests, detailed settings parity |
 
@@ -51,3 +51,9 @@ After the interrupted build resumed, the Linux locked test run passed 38 tests. 
 The Linux build, formatting, 45 regular tests and two additional libmpv tests passed. The local Hub fixture exercised login, catalog selection, stream resolution, embedded H.264 playback, scrobbling, return to details at EOF and progress storage. The player test also loaded an SRT. WebSocket authentication and message handling used a local test server. Photo preparation, cropping and metadata removal are covered locally. Live photo uploads and the Hub's external subtitle provider remain unverified.
 
 To reproduce the embedded video check with libmpv installed, run `cargo test --locked -p couchmates-desktop --lib embedded_video_decodes_and_reports_changes -- --ignored`. The test supplies its own loopback video. Profile photo uploads require confirmation after preview. Settings apply per account, and autoplay stays off during shared playback.
+
+## Subtitle matching checkpoint • 21 December 2026
+
+For an IMDb lookup, the player requests two 64 KiB ranges from the media server using a separate client. The Hub gets the resulting OpenSubtitles fingerprint, never the stream URL. Servers that ignore ranges fall back to a normal lookup. When the Hub lacks an API key, the free Stremio add-on gets the IMDb ID and, for series, the season and episode. Custom title searches still need a Hub key.
+
+The live [add-on manifest](https://opensubtitles-v3.strem.io/manifest.json) and a public movie lookup returned valid JSON. No subtitle was downloaded from a live account. The Flutter reference fixture, two-range loopback server, unsupported range handling and language filtering passed. The locked run now passes 49 regular tests and the two opt-in native playback checks. Windows rendering, live voice and two-person synchronization remain priority verification gaps.
