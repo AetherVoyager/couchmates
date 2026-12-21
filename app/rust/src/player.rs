@@ -41,6 +41,9 @@ const HWDEC: u64 = 27;
 const VIDEO_CODEC: u64 = 28;
 const AUDIO_CODEC: u64 = 29;
 const COLORSPACE: u64 = 30;
+const AUDIO_DEVICE: u64 = 31;
+const AUDIO_DEVICES: u64 = 32;
+const INTERPOLATION: u64 = 33;
 const STRING: c_int = 1;
 const FLAG: c_int = 3;
 const NODE: c_int = 6;
@@ -109,7 +112,10 @@ unsafe fn entries(root: &Node) -> Vec<Entry> {
                     (b"time", DOUBLE) => e.time = v.value.double,
                     (b"type", 1) => e.kind = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
                     (b"lang", 1) => e.lang = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
-                    (b"title", 1) => e.title = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
+                    (b"name", 1) => e.device = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
+                    (b"title" | b"description", 1) => {
+                        e.title = CStr::from_ptr(v.value.text).to_string_lossy().into_owned()
+                    }
                     _ => {}
                 }
             }
@@ -121,6 +127,7 @@ unsafe fn entries(root: &Node) -> Vec<Entry> {
 
 #[derive(Default, Clone)]
 pub(crate) struct Entry {
+    pub device: String,
     pub id: i64,
     pub selected: bool,
     pub time: f64,
@@ -251,6 +258,9 @@ pub(crate) struct Controls {
     pub video_codec: String,
     pub audio_codec: String,
     pub color_space: String,
+    pub audio_device: String,
+    pub audio_devices: Vec<Entry>,
+    pub interpolation: bool,
     pub buffered: f64,
 }
 
@@ -388,6 +398,9 @@ impl Player {
             (HWDEC, c"hwdec-current", STRING),
             (VIDEO_CODEC, c"video-format", STRING),
             (AUDIO_CODEC, c"audio-codec-name", STRING),
+            (AUDIO_DEVICE, c"audio-device", STRING),
+            (AUDIO_DEVICES, c"audio-device-list", NODE),
+            (INTERPOLATION, c"interpolation", FLAG),
             (COLORSPACE, c"video-params/gamma", STRING),
             (BUFFERED, c"demuxer-cache-time", DOUBLE),
         ] {
@@ -550,6 +563,15 @@ impl Player {
     pub fn speed(&self) -> f64 {
         self.controls.speed
     }
+    pub fn smooth_motion(&mut self, enabled: bool) {
+        if self.uses_opengl() {
+            self.set(c"video-sync", if enabled { "display-resample" } else { "audio" });
+            if enabled {
+                self.set(c"tscale", "oversample");
+            }
+            self.set(c"interpolation", if enabled { "yes" } else { "no" });
+        }
+    }
     pub fn set_speed(&mut self, speed: f64) {
         if speed.is_finite() {
             self.set(c"speed", speed.clamp(0.1, 4.));
@@ -633,6 +655,7 @@ impl Player {
                                     HWDEC => self.controls.hwdec = value,
                                     VIDEO_CODEC => self.controls.video_codec = value,
                                     AUDIO_CODEC => self.controls.audio_codec = value,
+                                    AUDIO_DEVICE => self.controls.audio_device = value,
                                     COLORSPACE => self.controls.color_space = value,
                                     _ => {}
                                 }
@@ -641,6 +664,7 @@ impl Player {
                             let flag = *property.data.cast::<c_int>() != 0;
                             match event.userdata {
                                 PITCH => self.controls.pitch = flag,
+                                INTERPOLATION => self.controls.interpolation = flag,
                                 NORMALIZE => self.controls.normalize = flag,
                                 MUTE => self.controls.muted = flag,
                                 PAUSE => self.controls.paused = flag,
@@ -649,6 +673,7 @@ impl Player {
                         } else if property.format == NODE {
                             let list = entries(&*property.data.cast::<Node>());
                             match event.userdata {
+                                AUDIO_DEVICES => self.controls.audio_devices = list,
                                 TRACKS => self.controls.tracks = list,
                                 CHAPTERS => self.controls.chapters = list,
                                 _ => {}
@@ -799,6 +824,8 @@ mod tests {
         assert!(decoded && observed && video_track);
         let c = &p.controls;
         assert!(!c.version.is_empty());
+        assert!(!c.audio_device.is_empty());
+        assert!(c.audio_devices.iter().any(|d| d.device == "auto"));
         assert_eq!((c.width, c.height), (64., 48.));
         assert!(c.normalize && !c.pitch && c.fill == 1. && c.sub_position == 83.);
         assert!((c.zoom - 0.25).abs() < 0.001 && (c.sub_speed - 1.02).abs() < 0.001);

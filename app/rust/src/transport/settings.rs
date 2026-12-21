@@ -116,6 +116,15 @@ pub(super) fn panel(ui: &mut Ui, p: &mut Player, state: &mut Overlay, autoplay: 
             if let Some(v) = adjust(ui, zoom, 50.0..=200., 5., 100.) {
                 p.set(c"video-zoom", (v / 100.).log2());
             }
+            let mut smooth = p.controls.interpolation;
+            if ui
+                .add_enabled(p.uses_opengl(), egui::Checkbox::new(&mut smooth, "Smooth motion"))
+                .on_disabled_hover_text("Requires OpenGL video output")
+                .on_hover_text("Ask mpv to interpolate frames at the display refresh rate.")
+                .changed()
+            {
+                p.smooth_motion(smooth);
+            }
         }
         Tab::Audio => {
             sync(ui, p, false);
@@ -129,6 +138,35 @@ pub(super) fn panel(ui: &mut Ui, p: &mut Player, state: &mut Overlay, autoplay: 
                 p.set(c"audio-normalize-downmix", if normalize { "yes" } else { "no" });
             }
             ui.weak("Reduces clipping when mpv mixes surround audio to stereo.");
+            ui.separator();
+            ui.label(RichText::new("Audio output").strong().color(WHITE));
+            let mut output = None;
+            for device in &p.controls.audio_devices {
+                if device.device.is_empty() {
+                    continue;
+                }
+                let title = if device.device == "auto" {
+                    "System default"
+                } else if device.title.is_empty() {
+                    &device.device
+                } else {
+                    &device.title
+                };
+                if ui
+                    .push_id(&device.device, |ui| {
+                        action(ui, title, p.controls.audio_device == device.device, &mut state.focused)
+                    })
+                    .inner
+                {
+                    output = Some(device.device.clone());
+                }
+            }
+            if p.controls.audio_devices.is_empty() {
+                ui.weak("Waiting for audio devices…");
+            }
+            if let Some(device) = output {
+                p.set(c"audio-device", device);
+            }
         }
         Tab::Subtitles => sync(ui, p, true),
         Tab::More => {

@@ -201,7 +201,7 @@ impl Community {
     pub fn arrival(&mut self, ui: &mut Ui) {
         let Some(row) = self.alerts.arrivals.front() else { return };
         let mut dismiss = false;
-        egui::Frame::new().fill(egui::Color32::from_rgb(24, 40, 40)).corner_radius(8).inner_margin(12).show(ui, |ui| {
+        egui::Frame::new().fill(egui::Color32::from_rgb(24, 40, 40)).corner_radius(0).inner_margin(12).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("ADDED TO YOUR LIBRARY").size(12.).strong().color(GREEN));

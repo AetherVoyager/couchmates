@@ -747,6 +747,9 @@ impl Desktop {
                 let mut prefs = self.preferences.clone();
                 prefs.normalize();
                 player.set_volume(prefs.volume as f64);
+                if prefs.smooth_motion {
+                    player.smooth_motion(true);
+                }
                 player.preferences(&prefs.audio, &prefs.subtitles, prefs.scale as f64 / 100.);
                 let tracking =
                     report_for(&item, &video).map(|report| track(self.session.as_ref().unwrap().0.clone(), report));

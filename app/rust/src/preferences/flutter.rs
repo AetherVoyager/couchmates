@@ -16,6 +16,8 @@ const INVALID: &str = "Could not verify the Flutter settings. No settings were c
 struct Flutter {
     #[serde(rename = "flutter.s.appearance.poster_size")]
     poster: Option<String>,
+    #[serde(rename = "flutter.s.playback.smooth_motion")]
+    smooth: Option<bool>,
     #[serde(rename = "flutter.s.playback.resume")]
     resume: Option<bool>,
     #[serde(rename = "flutter.s.playback.autoplay_next")]
@@ -82,6 +84,7 @@ fn read(path: &Path, current: &Preferences) -> Result<Preferences, &'static str>
         None => current.poster_width,
         _ => return Err(INVALID),
     };
+    next.smooth_motion = f.smooth.unwrap_or(current.smooth_motion);
     next.autoplay = f.autoplay.unwrap_or(current.autoplay);
     next.resume = f.resume.unwrap_or(current.resume);
     next.duck = f.duck.unwrap_or(current.duck);

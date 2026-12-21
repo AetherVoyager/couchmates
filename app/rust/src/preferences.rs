@@ -8,6 +8,7 @@ mod flutter;
 #[serde(default)]
 pub struct Preferences {
     pub check_updates: bool,
+    pub smooth_motion: bool,
     pub autoplay: bool,
     pub resume: bool,
     pub volume: u8,
@@ -24,6 +25,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             check_updates: false,
+            smooth_motion: false,
             autoplay: true,
             resume: true,
             volume: 100,
@@ -74,6 +76,7 @@ impl Preferences {
                     });
                 }
                 1 => {
+                    ui.checkbox(&mut self.smooth_motion, "Smooth motion for new videos on OpenGL");
                     ui.checkbox(&mut self.resume, "Resume unfinished titles");
                     ui.checkbox(&mut self.autoplay, "Play the next episode automatically when watching alone");
                     ui.checkbox(&mut self.remember_volume, "Remember the last playback volume");
