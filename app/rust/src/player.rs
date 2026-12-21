@@ -21,6 +21,7 @@ const SUB_SCALE: u64 = 10;
 const TRACKS: u64 = 11;
 const CHAPTERS: u64 = 12;
 const BUFFERED: u64 = 13;
+const SUB_ADD: u64 = 14;
 const FLAG: c_int = 3;
 const NODE: c_int = 6;
 
@@ -186,6 +187,14 @@ struct Playback {
     failed: bool,
 }
 
+fn local_subtitle(path: &std::path::Path) -> Option<CString> {
+    let ext = path.extension()?.to_str()?;
+    if !path.is_absolute() || !(ext.eq_ignore_ascii_case("srt") || ext.eq_ignore_ascii_case("ass")) || !path.is_file() {
+        return None;
+    }
+    CString::new(path.to_str()?).ok()
+}
+
 fn stream_url(input: &str) -> Result<CString, String> {
     let invalid = "Expected a valid HTTP or HTTPS stream.";
     let url = url::Url::parse(input).map_err(|_| invalid)?;
@@ -210,6 +219,7 @@ pub(crate) struct Controls {
 }
 
 pub struct Player {
+    pub(crate) subtitles: crate::subtitles::Search,
     renderer: Option<NonNull<c_void>>,
     pixels: Vec<u32>,
     size: [usize; 2],
@@ -227,6 +237,7 @@ impl Player {
         // SAFETY: fresh handle, owned exclusively by Player from this point.
         let handle = NonNull::new(unsafe { (api.create)() }).ok_or("Could not create the player.")?;
         let mut player = Self {
+            subtitles: Default::default(),
             api,
             handle,
             playback: Playback::default(),
@@ -340,6 +351,48 @@ impl Player {
         self.send(0, &[c"cycle", c"mute"]);
     }
 
+    pub fn preferences(&mut self, audio: &str, sub: &str, scale: f64) {
+        if !audio.trim().is_empty() {
+            self.set(c"alang", audio);
+        }
+        if !sub.trim().is_empty() {
+            self.set(c"slang", sub);
+        }
+        if scale.is_finite() {
+            self.set(c"sub-scale", scale.clamp(0.5, 2.5));
+        }
+    }
+
+    fn add_subtitle(&mut self, path: CString, title: &str) {
+        let title = CString::new(title.replace(char::is_control, " ")).unwrap_or_default();
+        if self.send(SUB_ADD, &[c"sub-add", &path, c"select", &title]) {
+            self.subtitles.loading = true;
+            self.subtitles.message = "Loading subtitle…".into();
+        } else {
+            self.subtitles.message = "Could not load that subtitle.".into();
+        }
+    }
+
+    pub(crate) fn process_subtitles(&mut self, drop: Option<&std::path::Path>) {
+        if self.subtitles.loading {
+            return;
+        }
+        if let Some(path) = drop {
+            // Dropping a file supersedes an outstanding online request.
+            self.subtitles = Default::default();
+            if let Some(file) = local_subtitle(path) {
+                self.add_subtitle(file, path.file_name().and_then(|f| f.to_str()).unwrap_or("Local subtitle"));
+            } else {
+                self.subtitles.message = "Choose a local .srt or .ass file.".into();
+            }
+        } else if let Some((url, title)) = self.subtitles.poll() {
+            match stream_url(&url) {
+                Ok(file) => self.add_subtitle(file, &title),
+                Err(_) => self.subtitles.message = "The Hub returned an invalid subtitle link.".into(),
+            }
+        }
+    }
+
     pub fn paused(&self) -> bool {
         self.controls.paused
     }
@@ -406,6 +459,15 @@ impl Player {
                 match event.id {
                     0 => break,
                     1 => self.playback.ended = true, // shutdown
+                    5 if event.userdata == SUB_ADD => {
+                        self.subtitles.loading = false;
+                        self.subtitles.message = if event.error < 0 {
+                            "Could not load that subtitle. Try another file."
+                        } else {
+                            "Subtitle loaded."
+                        }
+                        .into();
+                    }
                     5 if event.userdata == LOAD && event.error < 0 => {
                         self.playback.failed = true;
                         self.playback.ended = true;
@@ -481,6 +543,13 @@ mod tests {
     }
 
     #[test]
+    fn drop_rejects_urls_and_non_subtitles() {
+        for input in ["relative.srt", "https://example.org/file.ass", "file:///tmp/sub.srt", file!()] {
+            assert!(local_subtitle(std::path::Path::new(input)).is_none());
+        }
+    }
+
+    #[test]
     fn preserves_signed_stream_parameters() {
         let url = "https://example.org/movie?key=a%2Fb&sig=A+B=";
         assert_eq!(stream_url(url).unwrap().as_bytes(), url.as_bytes());
@@ -517,6 +586,11 @@ mod tests {
         let mut decoded = false;
         let mut observed = false;
         let mut video_track = false;
+        let mut selected = false;
+        let path = std::env::temp_dir().join(format!("couchmates-test-{}.SRT", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(b"1\n00:00:00,000 --> 00:00:00,900\nTest\n\n").unwrap();
+        drop(file);
         p.set_volume(37.);
         p.set_speed(0.75);
         while !p.finished() {
@@ -526,11 +600,17 @@ mod tests {
                 decoded |= [r, g, b].iter().all(|v| (110..150).contains(v));
             }
             observed |= (p.volume() - 37.).abs() < 0.01 && (p.speed() - 0.75).abs() < 0.01;
-            video_track |= p.controls.tracks.iter().any(|track| track.kind == "video");
+            if !video_track && p.controls.tracks.iter().any(|track| track.kind == "video") && p.position().is_some() {
+                video_track = true;
+                p.process_subtitles(Some(&path));
+            }
+            selected |= p.controls.tracks.iter().any(|track| track.kind == "sub" && track.selected);
             thread::sleep(Duration::from_millis(10));
         }
         server.join().unwrap();
         assert!(!p.failed());
+        std::fs::remove_file(path).unwrap();
+        assert!(selected, "{}", p.subtitles.message);
         assert!(decoded && observed && video_track);
     }
 }

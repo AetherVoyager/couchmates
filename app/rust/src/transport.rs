@@ -1,6 +1,7 @@
 //! The player owns the entire content area for the duration of a video.
 //! The seek bar previews locally until the gesture is committed.
-use crate::player::Player;
+use crate::{hub::Hub, player::Player};
+use couchmates_core::api::SubtitleSearchRequest;
 use eframe::egui::{
     self, Align2, Button, Color32, ColorImage, FontId, Key, Mesh, Rect, RichText, Sense, Slider, TextureHandle,
     TextureOptions, Ui, UiBuilder, ViewportCommand, pos2, vec2,
@@ -199,7 +200,15 @@ fn action(ui: &mut Ui, label: &str, selected: bool, focus: &mut bool) -> bool {
     response.clicked()
 }
 
-fn menu(ui: &mut Ui, p: &mut Player, state: &mut Overlay, area: Rect, which: Menu) {
+fn menu(
+    ui: &mut Ui,
+    p: &mut Player,
+    state: &mut Overlay,
+    area: Rect,
+    which: Menu,
+    hub: &Hub,
+    request: &SubtitleSearchRequest,
+) {
     let bounds = Rect::from_min_max(
         pos2((area.right() - 350.).max(area.left()), area.top() + 60.),
         pos2(area.right() - 16., area.bottom() - 104.),
@@ -228,6 +237,11 @@ fn menu(ui: &mut Ui, p: &mut Player, state: &mut Overlay, area: Rect, which: Men
         match which {
             Menu::Audio | Menu::Subtitles => {
                 let sub = which == Menu::Subtitles;
+                if sub {
+                    p.subtitles.panel(ui, hub, request);
+                    ui.separator();
+                    ui.strong("Tracks");
+                }
                 let kind = if sub { "sub" } else { "audio" };
                 let property = if sub { c"sid" } else { c"aid" };
                 let choices: Vec<_> = p.controls.tracks.iter().filter(|t| t.kind == kind).cloned().collect();
@@ -280,9 +294,14 @@ fn menu(ui: &mut Ui, p: &mut Player, state: &mut Overlay, area: Rect, which: Men
     });
 }
 
-pub fn show(ui: &mut Ui, p: &mut Player, name: &str) -> bool {
+pub fn show(ui: &mut Ui, p: &mut Player, name: &str, hub: &Hub, request: SubtitleSearchRequest) -> bool {
     let id = ui.scope_id().with("embedded-player");
     let mut state = ui.ctx().data_mut(|data| data.remove_temp::<Overlay>(id)).unwrap_or_default();
+    let drop = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+    if drop.is_some() {
+        state.menu = Some(Menu::Subtitles);
+    }
+    p.process_subtitles(drop.as_deref());
     let area = ui.available_rect_before_wrap();
     let now = ui.input(|i| i.time);
     if ui.input(|i| !i.events.is_empty()) || state.last_input.is_none() {
@@ -408,7 +427,7 @@ pub fn show(ui: &mut Ui, p: &mut Player, name: &str) -> bool {
             });
         });
         if let Some(which) = state.menu {
-            menu(ui, p, &mut state, area, which);
+            menu(ui, p, &mut state, area, which, hub, &request);
         }
     }
     if stop {

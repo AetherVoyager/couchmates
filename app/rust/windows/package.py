@@ -84,6 +84,7 @@ def package():
         shutil.copy2(TARGET / "x86_64-pc-windows-msvc/release" / EXE, bundle)
         shutil.copy2(UI / "windows/runner/resources/app_icon.ico", bundle)
         shutil.copy2(ROOT / "LICENSE", bundle)
+        shutil.copy2(UI / "assets/licenses/BricolageGrotesque-OFL.txt", bundle)
         stage_native(work, bundle)
         subprocess.run([sys.executable, __file__, "--verify", bundle], check=True)
 

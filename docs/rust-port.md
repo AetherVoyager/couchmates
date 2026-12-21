@@ -18,11 +18,11 @@ Use a test Hub account. Prefer HTTPS. A bare hostname defaults to HTTPS. Sign ou
 
 | Area | Available on this branch | Remaining work |
 | --- | --- | --- |
-| Account | Login, config, logout, device revocation on 401, profile name and password, remove photo, sign out other devices | Secure session restoration, photo upload, updater |
+| Account | Login, config, logout, device revocation on 401, profile name and password, preview, upload and remove profile photos, sign out other devices | Secure session restoration, updater |
 | Browse | Genre filters, paged catalogs, supported provider search, title metadata, cast, episode seasons, account-scoped lists and progress | Cross-catalog discovery, full credit lists, Flutter preference migration, accessibility testing |
-| Playback | Embedded libmpv software frames up to 1080p, track selection, speed, volume, chapter navigation, buffered timeline, seek preview, subtitle scale and sync | Windows hardware decoding, HDR, refresh rate, online subtitles, header-dependent streams, media keys, autoplay |
-| Social | Requests, joining and withdrawal, public and direct chat polling, presence, Open Watch Party WebSocket sync, optional LiveKit voice and ducking | Chat WebSocket, direct voice, gain sliders, request alerts and upcoming releases, live multi-device verification |
-| Integration | Trakt and Simkl linking and scrobbling, [Windows preview packaging](rust-windows.md) | Windows runner validation and hardware tests, detailed settings parity |
+| Playback | Embedded libmpv software frames up to 1080p, track selection, speed, volume, chapter navigation, buffered timeline, seek preview, subtitle scale and sync, Hub subtitle search, local SRT/ASS drops, solo autoplay | Windows hardware decoding, HDR, refresh rate, free subtitle provider fallback, file hashes, header-dependent streams and media keys |
+| Social | Requests, joining and withdrawal, WebSocket chat with polling fallback, presence, Open Watch Party WebSocket sync, optional LiveKit voice and ducking | Direct voice, gain sliders, request alerts and upcoming releases, live multi-device verification |
+| Integration | Account-specific playback, language, poster and voice ducking settings, Trakt and Simkl linking and scrobbling, [Windows preview packaging](rust-windows.md) | Windows runner validation and hardware tests, detailed settings parity |
 
 **Resume here.** Finish outstanding feature and device tests before replacing the Flutter release path. Keep port commits on rust-port. The optional LiveKit client needs a native WebRTC build. The default build leaves voice disabled. The preview workflow has no release step.
 
@@ -45,3 +45,9 @@ The locked Linux debug build and formatting check passed. Six shared-core tests 
 ## Verification • 21 December 2026
 
 After the interrupted build resumed, the Linux locked test run passed 38 tests. The separate native audio and embedded video tests passed with libmpv 0.40.0. Local tests covered a relay handshake, status and exit, isolated account stores, invalidated devices and catalog pages. A private Xvfb display and fixture server exercised sign-in through Home and title details. No user account was used. The optional LiveKit Rust code was checked with native C++ compilation skipped. Actual microphone, WebRTC server behavior, Windows hardware and two-device synchronization remain unverified.
+
+## Playback, chat and profile checkpoint • 21 December 2026
+
+The Linux build, formatting, 45 regular tests and two additional libmpv tests passed. The local Hub fixture exercised login, catalog selection, stream resolution, embedded H.264 playback, scrobbling, return to details at EOF and progress storage. The player test also loaded an SRT. WebSocket authentication and message handling used a local test server. Photo preparation, cropping and metadata removal are covered locally. Live photo uploads and the Hub's external subtitle provider remain unverified.
+
+To reproduce the embedded video check with libmpv installed, run `cargo test --locked -p couchmates-desktop --lib embedded_video_decodes_and_reports_changes -- --ignored`. The test supplies its own loopback video. Profile photo uploads require confirmation after preview. Settings apply per account, and autoplay stays off during shared playback.

@@ -1,6 +1,6 @@
 //! Account and social pages. Jobs belong to one signed-in desktop session.
 //! Dropping a session closes the receivers and stops outstanding HTTP work.
-use crate::hub::Hub;
+use crate::hub::{Hub, Live};
 use couchmates_core::{api::*, rules};
 use eframe::egui::{self, Button, Color32, RichText, ScrollArea, TextEdit, Ui};
 use std::{
@@ -115,6 +115,8 @@ pub struct Community {
     next_beat: Option<Instant>,
     sharing: bool,
     profile: Option<Profile>,
+    photo: Job<Vec<u8>>,
+    preview: Option<(egui::TextureHandle, Vec<u8>)>,
     name: String,
     current_password: String,
     password: String,
@@ -132,6 +134,9 @@ pub struct Community {
     messages: Vec<ChatMessage>,
     older: bool,
     next_chat: Option<Instant>,
+    live: Option<tokio::sync::mpsc::Receiver<Live>>,
+    connected: bool,
+    chat_dirty: bool,
 }
 
 fn open(row: &MediaRequest) -> bool {
@@ -186,7 +191,67 @@ impl Community {
         }
     }
 
+    fn insert_message(&mut self, message: ChatMessage) {
+        if message.channel == self.channel
+            && let Err(i) = self.messages.binary_search_by_key(&message.id, |m| m.id)
+        {
+            self.messages.insert(i, message);
+        }
+    }
+
+    fn event(&mut self, signal: Live) {
+        match signal {
+            Live::Connected => {
+                self.connected = true;
+                self.chat_dirty = true;
+            }
+            Live::Offline => {
+                self.connected = false;
+                self.chat_dirty = true;
+            }
+            Live::Event(event) => match event.kind.as_str() {
+                "activity" => self.next_beat = None,
+                "refresh" => self.chat_dirty = true,
+                "message" | "deleted" => {
+                    self.chat_dirty = true;
+                    if let Some(m) = event.message {
+                        if event.kind == "message" {
+                            self.insert_message(m);
+                        } else {
+                            self.messages.retain(|old| old.id != m.id);
+                        }
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+
     pub fn presence(&mut self, ctx: &egui::Context, hub: &Hub, mut watching: Option<NowWatching>) {
+        if self.live.is_none() && !hub.revoked() {
+            let (tx, rx) = tokio::sync::mpsc::channel(64);
+            let (h, ctx) = (hub.clone(), ctx.clone());
+            tokio::spawn(async move {
+                h.live_chat(tx, move || ctx.request_repaint()).await;
+            });
+            self.live = Some(rx);
+        }
+        if let Some(mut rx) = self.live.take() {
+            for _ in 0..64 {
+                let Ok(event) = rx.try_recv() else {
+                    break;
+                };
+                self.event(event);
+            }
+            if !rx.is_empty() {
+                ctx.request_repaint();
+            }
+            if !rx.is_closed() {
+                self.live = Some(rx);
+            } else {
+                self.connected = false;
+            }
+        }
         if let Some(result) = take(&mut self.heartbeat) {
             self.activity = result.ok();
         }
@@ -279,7 +344,7 @@ impl Community {
                         if self.draft.trim() == message.text {
                             self.draft.clear();
                         }
-                        self.messages.push(message);
+                        self.insert_message(message);
                         self.refresh = true;
                     }
                     Reply::Deleted(id) => self.messages.retain(|m| m.id != id),
@@ -290,7 +355,8 @@ impl Community {
                 }
             }
         }
-        self.next_chat = Some(Instant::now() + Duration::from_secs(5));
+        self.next_chat =
+            Some(Instant::now() + Duration::from_secs(if self.connected && self.error.is_none() { 60 } else { 5 }));
     }
 
     fn load(&mut self, ctx: &egui::Context, hub: &Hub) {
@@ -316,6 +382,8 @@ impl Community {
             self.error = None;
             self.notice = None;
             self.link = None;
+            self.photo = None;
+            self.preview = None;
             self.current_password.clear();
             self.password.clear();
             self.confirm_password.clear();
@@ -325,10 +393,21 @@ impl Community {
             self.refresh = true;
         }
         self.receive();
+        if page == "Chat" && self.chat_dirty && self.job.is_none() {
+            self.refresh = true;
+            self.chat_dirty = false;
+        }
         ui.spacing_mut().item_spacing = egui::vec2(10., 8.);
         ui.spacing_mut().button_padding = egui::vec2(12., 7.);
         ui.horizontal_wrapped(|ui| {
             ui.heading(RichText::new(page).size(30.).strong());
+            if page == "Chat" {
+                if self.connected {
+                    ui.colored_label(GREEN, "Live");
+                } else {
+                    ui.colored_label(MUTED, "Checking every 5 seconds");
+                }
+            }
             if self.job.is_some() {
                 ui.spinner();
             } else if ui.button("Refresh").clicked() {
@@ -352,7 +431,7 @@ impl Community {
             "Trackers" => self.tracking(ui, hub),
             _ => {}
         });
-        if self.refresh {
+        if self.refresh && self.job.is_none() {
             ui.ctx().request_repaint();
         }
     }
@@ -426,6 +505,60 @@ impl Community {
     fn account(&mut self, ui: &mut Ui, hub: &Hub) {
         let Some(profile) = &self.profile else { return };
         eyebrow(ui, "Public profile");
+        if self.job.is_none()
+            && let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
+        {
+            self.preview = None;
+            self.error = None;
+            self.photo = launch(ui.ctx(), async move {
+                tokio::task::spawn_blocking(move || crate::photo::prepare(&path))
+                    .await
+                    .map_err(|_| "Unable to prepare photo.")?
+            });
+        }
+        if let Some(result) = take(&mut self.photo) {
+            match result {
+                Err(e) => self.error = Some(e),
+                Ok(bytes) => {
+                    if let Ok(img) = image::load_from_memory(&bytes) {
+                        let pixels = img.to_rgb8();
+                        let preview = egui::ColorImage::from_rgb(
+                            [pixels.width() as usize, pixels.height() as usize],
+                            pixels.as_raw(),
+                        );
+                        let texture =
+                            ui.ctx().load_texture("Profile photo preview", preview, egui::TextureOptions::LINEAR);
+                        self.preview = Some((texture, bytes));
+                    }
+                }
+            }
+        }
+        if self.photo.is_some() {
+            ui.spinner();
+        } else if let Some((texture, bytes)) = &self.preview {
+            let mut close = false;
+            ui.horizontal(|ui| {
+                ui.image((texture.id(), egui::vec2(96., 96.)));
+                ui.vertical(|ui| {
+                    ui.label("This photo will be visible to people on your Hub.");
+                    if primary(ui, "Upload photo", self.job.is_none()) {
+                        use base64::Engine;
+                        let image = base64::engine::general_purpose::STANDARD.encode(bytes);
+                        let h = hub.clone();
+                        self.job = launch(ui.ctx(), async move {
+                            h.upload_photo(&ProfilePhotoUpload { image }).await.map(Reply::Profile)
+                        });
+                        close = true;
+                    }
+                    close |= ui.button("Cancel").clicked();
+                });
+            });
+            if close {
+                self.preview = None;
+            }
+        } else {
+            ui.weak("Drop a JPEG, PNG or WebP here to preview a new photo.");
+        }
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Display name");
             ui.add(TextEdit::singleline(&mut self.name).char_limit(60).desired_width(250.)).labelled_by(label.id);
@@ -821,5 +954,26 @@ mod tests {
         assert!(view.link.as_ref().unwrap().next > Instant::now());
         deliver(&mut view, Reply::Poll(TrackerLinkPoll { status: "linked".into(), username: None }));
         assert!(view.link.is_none() && view.refresh);
+    }
+
+    #[test]
+    fn live_events_deduplicate_outgoing_messages_and_isolate_channels() {
+        let mut view = Community { channel: "public".into(), ..Default::default() };
+        let incoming: ChatEvent = serde_json::from_str(include_str!("../../../core/contract/chat_event.json")).unwrap();
+        let mut dm = incoming.clone();
+        dm.message.as_mut().unwrap().channel = "dm:1:2".into();
+        view.event(Live::Event(Box::new(dm)));
+        assert!(view.messages.is_empty());
+        view.event(Live::Event(Box::new(incoming.clone())));
+        deliver(&mut view, Reply::Sent(incoming.message.unwrap()));
+        assert_eq!(view.messages.len(), 1);
+        let deleted = serde_json::from_str(include_str!("../../../core/contract/chat_event_deleted.json")).unwrap();
+        view.event(Live::Event(Box::new(deleted)));
+        assert!(view.messages.is_empty());
+        view.event(Live::Connected);
+        assert!(view.connected);
+        view.chat_dirty = false;
+        view.event(Live::Offline);
+        assert!(!view.connected && view.chat_dirty);
     }
 }

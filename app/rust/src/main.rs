@@ -44,6 +44,7 @@ enum Update {
     Versions(Video, Vec<Stream>),
     Page(usize, Row),
     Requested,
+    Next(Video, Vec<Stream>),
 }
 
 struct Playing {
@@ -73,6 +74,7 @@ struct Desktop {
     page: &'static str,
     community: Community,
     store: Option<Store>,
+    preferences: couchmates_desktop::preferences::Preferences,
     voice: Voice,
     room: Room,
     party_panel: bool,
@@ -149,6 +151,7 @@ impl Desktop {
             Ok(Update::SignedIn(hub, config)) => {
                 match Store::open(&self.address, &config) {
                     Ok((store, saved, history)) => {
+                        self.preferences = store.preferences.clone();
                         self.store = Some(store);
                         self.saved = saved;
                         self.history = history;
@@ -178,6 +181,16 @@ impl Desktop {
             Ok(Update::Page(i, row)) => {
                 if let Some(slot) = self.rows.get_mut(i) {
                     *slot = row
+                }
+            }
+            Ok(Update::Next(video, streams)) => {
+                if let Some((item, _)) = &self.details
+                    && let Some(stream) = streams.first()
+                {
+                    let item = item.clone();
+                    self.season = video.season;
+                    self.play(item, video.clone(), &stream.url, None);
+                    self.versions = Some((video, streams));
                 }
             }
             Ok(Update::Requested) => {
@@ -287,6 +300,9 @@ impl Desktop {
         });
     }
     fn persist(&mut self) {
+        if let Some(store) = &mut self.store {
+            store.preferences = self.preferences.clone();
+        }
         if let Some(store) = &self.store
             && let Err(e) = store.save(&self.saved, &self.history)
         {
@@ -326,9 +342,18 @@ impl Desktop {
         }
         ui.add_space(17.);
         ScrollArea::vertical().id_salt("nav").show(ui, |ui| {
-            for page in
-                ["Home", "Search", "My list", "Requests", "Watch together", "Chat", "Trackers", "Profile", "Sign out"]
-            {
+            for page in [
+                "Home",
+                "Search",
+                "My list",
+                "Requests",
+                "Watch together",
+                "Chat",
+                "Trackers",
+                "Settings",
+                "Profile",
+                "Sign out",
+            ] {
                 if matches!(page, "Watch together" | "Trackers" | "Sign out") {
                     ui.add_space(8.);
                     ui.separator();
@@ -356,6 +381,7 @@ impl Desktop {
     }
 
     fn library(&mut self, ui: &mut Ui) {
+        let poster_width = f32::from(self.preferences.poster_width);
         let mut selected = None;
         let mut change = None;
         if self.page == "Search" {
@@ -392,11 +418,11 @@ impl Desktop {
                     }
                 }
             });
-            let cols = (ui.available_width() / 158.).floor().max(2.) as usize;
+            let cols = (ui.available_width() / (poster_width + 12.)).floor().max(2.) as usize;
             for group in row.items.chunks(cols) {
                 ui.horizontal(|ui| {
                     for item in group {
-                        if poster(ui, &mut self.art, item) {
+                        if poster(ui, &mut self.art, item, poster_width) {
                             selected = Some(item.clone());
                         }
                     }
@@ -434,7 +460,7 @@ impl Desktop {
             if !self.listing_saved {
                 shelves.extend(self.rows.iter().enumerate().map(|(i, r)| (Some(i), r)));
             }
-            if !self.searching && !self.listing_saved {
+            if self.preferences.backdrops && !self.searching && !self.listing_saved {
                 let choices: Vec<_> =
                     self.rows.iter().flat_map(|r| &r.items).filter(|i| i.background.is_some()).take(6).collect();
                 if let Some(item) = choices
@@ -471,7 +497,7 @@ impl Desktop {
                 ScrollArea::horizontal().id_salt(("shelf", idx, &row.title)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for item in &row.items {
-                            if poster(ui, &mut self.art, item) {
+                            if poster(ui, &mut self.art, item, poster_width) {
                                 selected = Some(item.clone());
                             }
                         }
@@ -525,7 +551,7 @@ impl Desktop {
         ui.add_space(12.);
         if let Some((video, streams)) = &self.versions {
             ui.heading(&video.title);
-            let resume = self.history.resume(&video.id);
+            let resume = self.history.resume(&video.id).filter(|_| self.preferences.resume);
             let action = resume.map(|p| format!("Resume at {}", clock(p))).unwrap_or_else(|| "Play".into());
             for stream in streams {
                 if ui.button(format!("{action}    ·    {}", stream.title)).clicked() {
@@ -624,7 +650,11 @@ impl Desktop {
     fn play(&mut self, item: Item, video: Video, url: &str, resume: Option<f64>) {
         self.stop();
         match Player::open(url) {
-            Ok(player) => {
+            Ok(mut player) => {
+                let mut prefs = self.preferences.clone();
+                prefs.normalize();
+                player.set_volume(prefs.volume as f64);
+                player.preferences(&prefs.audio, &prefs.subtitles, prefs.scale as f64 / 100.);
                 let tracking =
                     report_for(&item, &video).map(|report| track(self.session.as_ref().unwrap().0.clone(), report));
                 self.playing = Some(Playing {
@@ -650,6 +680,9 @@ impl Desktop {
             {
                 self.history.save(&p.item.id, &p.video.id, p.item.clone(), pos, total);
             }
+            if self.preferences.remember_volume && p.last_sample.is_some() {
+                self.preferences.volume = p.ducked.unwrap_or_else(|| p.player.volume()).round().clamp(0., 100.) as u8;
+            }
             if let Some(tx) = p.tracking {
                 tx.send_modify(|r| r.action = "stop".into());
             }
@@ -661,12 +694,50 @@ impl Desktop {
     }
     fn playback(&mut self, ui: &mut Ui) {
         let Some(p) = self.playing.as_mut() else { return };
-        let stop = transport::show(ui, &mut p.player, &p.video.title);
+        let numbers = episode(&p.video);
+        let imdb = p.item.id.starts_with("tt").then(|| p.item.id.clone());
+        let request = couchmates_core::api::SubtitleSearchRequest {
+            query: imdb.is_none().then(|| p.item.name.clone()),
+            imdb,
+            season: numbers.map(|n| n.0),
+            episode: numbers.map(|n| n.1),
+            hash: None,
+            languages: self
+                .preferences
+                .subtitles
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+        };
+        let stop = transport::show(ui, &mut p.player, &p.video.title, &self.session.as_ref().unwrap().0, request);
+        let next = self
+            .details
+            .as_ref()
+            .filter(|(item, _)| item.id == p.item.id && item.kind == "series" && self.room.code().is_none())
+            .and_then(|(_, videos)| {
+                videos
+                    .windows(2)
+                    .find(|pair| pair[0].id == p.video.id && pair[1].season != Some(0))
+                    .map(|pair| pair[1].clone())
+            });
+        let manual_next = ui.input(|i| i.key_pressed(egui::Key::N)) && ui.ctx().memory(|m| m.focused().is_none());
+        if let Some(video) = next
+            && (manual_next || (stop && self.preferences.autoplay && p.player.finished() && !p.player.failed()))
+        {
+            self.stop();
+            self.start(ui.ctx(), async move {
+                let streams = video.streams().await?;
+                Ok(Update::Next(video, streams))
+            });
+            return;
+        }
         if self.voice.others_speaking() {
             if p.ducked.is_none() {
                 let volume = p.player.volume();
                 p.ducked = Some(volume);
-                p.player.set_volume(volume * 0.45);
+                p.player.set_volume(volume * (1. - self.preferences.duck as f64 / 100.));
             }
         } else if let Some(volume) = p.ducked.take() {
             p.player.set_volume(volume);
@@ -842,10 +913,10 @@ fn clock(seconds: f64) -> String {
     }
 }
 
-fn poster(ui: &mut Ui, art: &mut Art, item: &Item) -> bool {
-    ui.allocate_ui_with_layout(vec2(142., 242.), egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_width(142.);
-        let (rect, hit) = ui.allocate_exact_size(vec2(142., 213.), egui::Sense::click());
+fn poster(ui: &mut Ui, art: &mut Art, item: &Item, w: f32) -> bool {
+    ui.allocate_ui_with_layout(vec2(w, w * 1.5 + 29.), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(w);
+        let (rect, hit) = ui.allocate_exact_size(vec2(w, w * 1.5), egui::Sense::click());
         if ui.is_rect_visible(rect) {
             ui.painter().rect_filled(rect, 0., Color32::from_rgb(36, 40, 54));
             if let Some(url) = &item.poster {
@@ -986,6 +1057,11 @@ impl Desktop {
                 let (hub, config) = self.session.as_ref().unwrap();
                 match self.page {
                     "Requests" | "Chat" | "Trackers" | "Profile" => self.community.show(ui, hub, config, self.page),
+                    "Settings" => {
+                        if self.preferences.show(ui) {
+                            self.persist();
+                        }
+                    }
                     "Watch together" => {
                         self.room.panel(ui, config);
                         self.voice.ui(ui);

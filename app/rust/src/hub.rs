@@ -6,11 +6,20 @@ use std::{
 };
 
 use couchmates_core::api::*;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::{
     Client, Method, RequestBuilder,
     header::{ACCEPT, AUTHORIZATION, HeaderValue},
 };
 use serde::de::DeserializeOwned;
+use tokio::{
+    sync::mpsc,
+    time::{sleep, timeout},
+};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
+};
 use url::Url;
 
 const SIGNED_OUT: &str = "This device was signed out. Sign in again.";
@@ -91,7 +100,80 @@ macro_rules! post_endpoints {
     }
 }
 
+pub(crate) enum Live {
+    Connected,
+    Offline,
+    Event(Box<ChatEvent>),
+}
+
 impl Hub {
+    /// This loop is owned by the UI session. Dropping the event receiver
+    /// cancels an active socket, a handshake, or a reconnect delay.
+    pub(crate) async fn live_chat(&self, tx: mpsc::Sender<Live>, wake: impl Fn()) {
+        let worker = async {
+            let mut retry = 2;
+            while !self.revoked() {
+                let started = std::time::Instant::now();
+                self.stream_events(&tx, &wake).await;
+                if tx.send(Live::Offline).await.is_err() {
+                    break;
+                }
+                wake();
+                if started.elapsed() >= Duration::from_secs(60) {
+                    retry = 2;
+                }
+                sleep(Duration::from_secs(retry)).await;
+                retry = (retry * 2).min(60);
+            }
+        };
+        tokio::select! { _=tx.closed()=>{},_=worker=>{} }
+    }
+
+    async fn stream_events(&self, tx: &mpsc::Sender<Live>, wake: &impl Fn()) -> Option<()> {
+        let mut url = endpoint(&self.base, paths::CHAT_LIVE);
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).ok()?;
+        let mut request = url.as_str().into_client_request().ok()?;
+        let header = self.authorization.lock().expect("session lock").clone()?;
+        request.headers_mut().insert(AUTHORIZATION, header);
+        let config = WebSocketConfig::default().max_frame_size(Some(256 * 1024)).max_message_size(Some(256 * 1024));
+        let (mut socket, _) = timeout(Duration::from_secs(10), connect_async_with_config(request, Some(config), true))
+            .await
+            .ok()?
+            .ok()?;
+        tx.send(Live::Connected).await.ok()?;
+        wake();
+        let mut ping = tokio::time::interval(Duration::from_secs(30));
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut awaiting_pong = false;
+        while !self.revoked() {
+            let reply = tokio::select! {
+                _=ping.tick()=>{
+                    if awaiting_pong {break;}
+                    awaiting_pong=true;
+                    "ping"
+                }
+                frame=socket.next()=>match frame?.ok()? {
+                    Message::Close(_)=>break,
+                    Message::Text(text)=>match text.as_str(){
+                        "ping"=>"pong",
+                        "pong"=>{awaiting_pong=false;continue;}
+                        json=>{
+                            if let Ok(event)=serde_json::from_str::<ChatEvent>(json) {
+                                tx.send(Live::Event(Box::new(event))).await.ok()?;
+                                wake();
+                            }
+                            continue;
+                        }
+                    },
+                    _=>continue,
+                }
+            };
+            timeout(Duration::from_secs(5), socket.send(Message::Text(reply.into()))).await.ok()?.ok()?;
+        }
+        Some(())
+    }
+
     pub fn revoked(&self) -> bool {
         self.authorization.lock().expect("session lock").is_none()
     }
@@ -359,5 +441,48 @@ mod tests {
         let err = Hub::login(&address, "alice", " password ").await.err().unwrap();
         assert_eq!(err, "Wrong username or password.");
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn live_chat_authenticates_and_falls_back_when_the_server_closes() {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub = Hub {
+            base: hub_address(&format!("http://{}/prefix", listener.local_addr().unwrap())).unwrap(),
+            authorization: Arc::new(Mutex::new(Some(HeaderValue::from_static("Bearer test-session")))),
+            client: Client::new(),
+        };
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, resp: Response| {
+                assert_eq!(req.uri().path(), "/prefix/api/app/chat/live");
+                assert_eq!(req.headers()[AUTHORIZATION], "Bearer test-session");
+                assert!(req.uri().query().is_none());
+                Ok(resp)
+            })
+            .await
+            .unwrap();
+            assert_eq!(socket.next().await.unwrap().unwrap(), Message::Text("ping".into()));
+            for payload in ["pong", "invalid frame", "ping", include_str!("../../../core/contract/chat_event.json")] {
+                socket.send(Message::Text(payload.into())).await.unwrap();
+            }
+            assert_eq!(socket.next().await.unwrap().unwrap(), Message::Text("pong".into()));
+            socket.close(None).await.unwrap();
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        let client = tokio::spawn(async move {
+            hub.live_chat(tx, || {}).await;
+        });
+        timeout(Duration::from_secs(5), async move {
+            assert!(matches!(rx.recv().await, Some(Live::Connected)));
+            let Some(Live::Event(event)) = rx.recv().await else { panic!("expected a chat event") };
+            assert_eq!(event.message.unwrap().id, 122);
+            assert!(matches!(rx.recv().await, Some(Live::Offline)));
+            drop(rx);
+            client.await.unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

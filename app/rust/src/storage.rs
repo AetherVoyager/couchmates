@@ -4,6 +4,7 @@ use crate::{
     catalog::{Item, Providers, SavedItem},
     history::History,
     hub::hub_address,
+    preferences::Preferences,
 };
 use couchmates_core::api::AppConfig;
 use serde::{Deserialize, Serialize};
@@ -19,11 +20,14 @@ const DAMAGED: &str = "Could not read this account’s local library. Your file 
 const WRITE_ERROR: &str = "Could not save this account’s local library. Check free space and permissions.";
 
 pub struct Store {
+    pub preferences: Preferences,
     path: PathBuf,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Library {
+    #[serde(default)]
+    preferences: Preferences,
     version: u8,
     saved: Vec<SavedItem>,
     history: History<SavedItem>,
@@ -59,7 +63,7 @@ impl Store {
         key.update(config.user.id.as_bytes());
         let filename: String = key.finalize().iter().map(|b| format!("{b:02x}")).collect();
         let path = dir.join(format!("{filename}.json"));
-        let store = Self { path };
+        let mut store = Self { path, preferences: Preferences::default() };
         let reader = match fs::File::open(&store.path) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok((store, Vec::new(), History::default())),
@@ -74,6 +78,8 @@ impl Store {
         if library.version != 1 {
             return Err(DAMAGED.into());
         }
+        store.preferences = library.preferences;
+        store.preferences.normalize();
         let providers = Providers::configured(config)?;
         let saved = library.saved.into_iter().map(|item| item.restore(&providers)).collect::<Result<_, _>>()?;
         let history = library.history.try_map(|item| item.clone().restore(&providers))?;
@@ -81,7 +87,10 @@ impl Store {
     }
 
     pub fn save(&self, saved: &[Item], history: &History<Item>) -> Result<(), String> {
+        let mut preferences = self.preferences.clone();
+        preferences.normalize();
         let library = Library {
+            preferences,
             version: 1,
             saved: saved.iter().map(Item::snapshot).collect(),
             history: history.try_map(|item| Ok(item.snapshot()))?,
@@ -140,11 +149,12 @@ mod tests {
             serde_json::from_str(include_str!("../../../core/contract/config_response.json")).unwrap();
         let mut provider = config.addon.take().unwrap();
         config.addons.clear();
-        let (store, mut saved, mut history) = Store::open_in(&dir, "example.org/hub", &config).unwrap();
+        let (mut store, mut saved, mut history) = Store::open_in(&dir, "example.org/hub", &config).unwrap();
         let mut movie = Item::lookup(&config, "movie", "tt42", "Original").await.unwrap();
         movie.poster = Some("https://example.org/poster?token=secret".into());
         history.save("tt42", "tt42", movie.clone(), 120., 1000.);
         saved.push(movie.clone());
+        store.preferences.volume = 45;
         store.save(&saved, &history).unwrap();
         history.save("tt42", "tt42", movie, 180., 1000.);
         store.save(&saved, &history).unwrap();
@@ -181,7 +191,8 @@ mod tests {
                 .unwrap();
             }
         });
-        let (_, saved, history) = Store::open_in(&dir, "https://EXAMPLE.org/hub/", &config).unwrap();
+        let (reopened, saved, history) = Store::open_in(&dir, "https://EXAMPLE.org/hub/", &config).unwrap();
+        assert_eq!(reopened.preferences.volume, 45);
         assert_eq!(history.resume("tt42"), Some(180.));
         assert_eq!(history.continuing().next().unwrap().name, "Original");
         assert!(saved[0].poster.is_none());
