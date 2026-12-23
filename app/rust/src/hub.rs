@@ -30,6 +30,7 @@ const INVALID_ADDRESS: &str = "Enter a Hub address without credentials, a query 
 const OFFLINE: &str = "Couldn't reach the Hub. Check the address and your connection.";
 const BAD_REPLY: &str = "The Hub sent an unreadable response.";
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PHOTO_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn hub_address(address: &str) -> Result<Url, String> {
     let text = address.trim();
@@ -239,6 +240,22 @@ impl Hub {
 
     pub async fn remove_photo(&self) -> Result<Profile, String> {
         send(Some(self), self.request(Method::POST, paths::PROFILE_PHOTO_REMOVE, &[])?).await
+    }
+
+    /// A profile picture, from the path the Hub gives with a user.
+    pub async fn photo(&self, path: &str) -> Option<Vec<u8>> {
+        if !path.starts_with(paths::PHOTOS) || path.contains("..") {
+            return None;
+        }
+        let mut response = self.request(Method::GET, path, &[]).ok()?.send().await.ok()?.error_for_status().ok()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > MAX_PHOTO_BYTES - bytes.len() {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Some(bytes)
     }
 
     pub async fn requests(&self) -> Result<MediaRequests, String> {

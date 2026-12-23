@@ -17,6 +17,18 @@ pub fn prepare(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 fn crop(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&square(bytes)?).ok()?;
+    Some(jpeg)
+}
+
+/// A picture ready to draw.
+pub fn pixels(bytes: &[u8]) -> Option<eframe::egui::ColorImage> {
+    let img = square(bytes)?;
+    Some(eframe::egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw()))
+}
+
+fn square(bytes: &[u8]) -> Option<image::RgbImage> {
     if bytes.len() > LIMIT {
         return None;
     }
@@ -39,9 +51,7 @@ fn crop(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let square = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
     let output = if side > 256 { square.thumbnail(256, 256) } else { square };
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&output.to_rgb8()).ok()?;
-    Some(jpeg)
+    Some(output.to_rgb8())
 }
 #[cfg(test)]
 mod tests {

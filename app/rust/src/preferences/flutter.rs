@@ -1,13 +1,13 @@
 //! Read-only import from the bundled shared_preferences_windows plugin. Its
 //! JSON includes credentials and watch history. Deserialize only known fields,
 //! never show parser errors or copy the raw file, and leave its .tmp file alone.
-use super::{Preferences, Ui};
+use super::{Preferences, Ui, egui, form};
 use serde::Deserialize;
 use std::{env, fs::File, io::Read, path::Path};
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
-const MISSING: &str = "Could not open the Windows Couchmates settings for this user.";
-const INVALID: &str = "Could not verify the Flutter settings. No settings were changed.";
+const MISSING: &str = "The older Couchmates app has no settings on this PC.";
+const INVALID: &str = "The older app's settings could not be read. Nothing was changed.";
 
 // See app/core/lib/src/settings/app_settings.dart. Flutter removes keys when
 // reset to defaults. Preserve existing Rust choices for all absent fields.
@@ -67,7 +67,7 @@ fn read(path: &Path, current: &Preferences) -> Result<Preferences, &'static str>
     }
     let f: Flutter = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     if f == Flutter::default() {
-        return Err("No compatible settings found. Flutter omits values left at their defaults.");
+        return Err("The older app still has its default settings, so there is nothing to copy.");
     }
     if !matches!(f.duck, None | Some(0 | 25 | 40 | 60 | 80))
         || !matches!(f.scale, None | Some(70 | 85 | 100 | 120 | 140 | 170))
@@ -108,23 +108,20 @@ fn import(current: &mut Preferences) -> Result<&'static str, &'static str> {
     let path = Path::new(&root).join("Couchmates/Couchmates/shared_preferences.json");
     let next = read(&path, current)?;
     if next == *current {
-        return Ok("Your compatible settings already match.");
+        return Ok("Your settings already match.");
     }
     *current = next;
-    Ok("Applied the available Flutter settings to this account.")
+    Ok("Settings copied.")
 }
 
 pub(super) fn show(ui: &mut Ui, current: &mut Preferences) {
-    ui.collapsing("Import from Couchmates for Windows", |ui| {
-        ui.label("Copy saved Flutter settings for this Windows user into your current Hub account. This replaces matching poster size, playback, volume, language, subtitle size and audio ducking choices.");
-        ui.weak("Sign-in details, history and My list stay separate. The original file stays unchanged.");
-        let id = ui.make_persistent_id("flutter-import-status");
-        if ui.button("Copy settings to this account").clicked() {
+    let id = egui::Id::unique("flutter-import-status");
+    let status = ui.ctx().data(|d| d.get_temp::<&'static str>(id));
+    let note = status.unwrap_or("Brings over your choices from the older Couchmates app on this PC.");
+    form::row(ui, "Copy settings from the older app", note, |ui| {
+        if form::button(ui, "Copy") {
             let status = import(current).unwrap_or_else(|message| message);
             ui.ctx().data_mut(|d| d.insert_temp(id, status));
-        }
-        if let Some(status) = ui.ctx().data(|d| d.get_temp::<&'static str>(id)) {
-            ui.label(status);
         }
     });
 }

@@ -13,7 +13,7 @@ Download the artifact from the relevant **Rust Windows preview** run and extract
 ## Account and playback
 
 - For HTTPS Hubs, **Stay signed in on this PC** saves one session for this Windows user. Sign out before uninstalling on a shared PC.
-- Under Settings, **Import from Couchmates for Windows** copies compatible preferences into the current account. The installed app keeps itself up to date (see [Updates and releases](#updates-and-releases)); turn that off, or press **Check now**, under Settings. The portable build only links to new versions.
+- Under Settings → About, **Copy settings from the older app** brings compatible preferences into the current account. The installed app keeps itself up to date (see [Updates and releases](#updates-and-releases)); turn that off, or press **Check for updates**, on the same page. The portable build only links to new versions.
 - While the player has focus, the Windows media keys control play/pause, stop, restart and next episode. Automatic advance stays off in watch parties. The player's **Subtitles**, **Audio** and **Settings** buttons each open one short list. Double-click the picture, or press F or F11, for full screen; C turns subtitles on and off. Smooth motion and the renderer and decoder details are under **Settings → Advanced**.
 
 ## Updates and releases

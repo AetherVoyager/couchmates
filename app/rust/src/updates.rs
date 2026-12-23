@@ -1,6 +1,9 @@
 //! Draws the updater: a banner when an update is ready, and its settings.
 //! The work itself is in `couchmates_desktop::updater`.
-use couchmates_desktop::updater::{Status, Updater, VERSION};
+use couchmates_desktop::{
+    form,
+    updater::{Status, Updater, VERSION},
+};
 use eframe::egui;
 
 #[derive(Default)]
@@ -53,42 +56,44 @@ impl Updates {
     }
 
     pub fn settings(&mut self, ui: &mut egui::Ui, automatic: &mut bool) -> bool {
-        ui.separator();
-        ui.heading("Updates");
-        ui.weak(format!("Couchmates {VERSION} · Windows x64"));
-        let changed = ui.checkbox(automatic, "Keep Couchmates up to date automatically").changed();
-        ui.weak("Updates download in the background and install when you close the app.");
         let status = self.updater.status();
         let busy = matches!(status, Status::Checking | Status::Downloading { .. });
-        let check = ui.add_enabled(!busy, egui::Button::new("Check now")).clicked();
+        let note = match &status {
+            Status::Idle => String::new(),
+            Status::Checking => "Checking for a new version…".into(),
+            Status::Current => "You have the newest version.".into(),
+            Status::Available { version, .. } => format!("Version {version} is available."),
+            Status::Downloading { version, percent } => format!("Downloading version {version}: {percent}%"),
+            Status::Ready { version } => format!("Version {version} is ready to install."),
+            Status::Failed(message) => message.to_string(),
+        };
+        let mut check = false;
+        form::row(ui, &format!("Couchmates {VERSION}"), &note, |ui| match &status {
+            Status::Available { page, .. } => {
+                if form::primary(ui, "Download", true) {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+                }
+            }
+            Status::Ready { .. } => {
+                if form::primary(ui, "Restart to update", true) {
+                    self.restart(ui.ctx());
+                }
+            }
+            _ => {
+                check = ui.add_enabled_ui(!busy, |ui| form::button(ui, "Check for updates")).inner;
+            }
+        });
+        let changed = form::switch(
+            ui,
+            "Update automatically",
+            "Downloads in the background and installs when you close the app.",
+            automatic,
+        );
         if *automatic && (check || changed) {
             self.start(ui.ctx());
         } else if check {
             let ctx = ui.ctx().clone();
             self.updater.check(move || ctx.request_repaint());
-        }
-        match status {
-            Status::Idle => {}
-            Status::Checking => {
-                ui.spinner();
-            }
-            Status::Current => {
-                ui.weak("You have the newest version.");
-            }
-            Status::Available { version, page } => {
-                ui.hyperlink_to(format!("Download Couchmates {version}"), page);
-            }
-            Status::Downloading { version, percent } => {
-                ui.weak(format!("Downloading Couchmates {version}: {percent}%"));
-            }
-            Status::Ready { version } => {
-                if ui.button(format!("Restart and update to {version}")).clicked() {
-                    self.restart(ui.ctx());
-                }
-            }
-            Status::Failed(message) => {
-                ui.weak(message);
-            }
         }
         changed
     }

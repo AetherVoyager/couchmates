@@ -6,6 +6,7 @@ use couchmates_desktop::{
     art::Art,
     catalog::{self, Item, Row, Stream, Video},
     community::Community,
+    form,
     history::History,
     hub::Hub,
     player::Player,
@@ -24,6 +25,11 @@ mod media_keys;
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
 mod updates;
 use couchmates_desktop::palette::{self, ACCENT, BACKGROUND as BASE};
+/// The settings pages, by the group they are listed under.
+const SETTINGS: [(&str, &[&str]); 2] = [
+    ("Account", &["Profile", "Password and devices", "Trackers"]),
+    ("This app", &["Appearance", "Playback", "Subtitles and audio", "Voice chat", "About"]),
+];
 /// Height of the menu bar, and the page margin beside content.
 const BAR: f32 = 64.;
 const MARGIN: f32 = 40.;
@@ -44,6 +50,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             couchmates_desktop::player::install_graphics(cc);
             design::fonts(&cc.egui_ctx);
+            design::theme(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             Ok(Box::new(Desktop::open(&cc.egui_ctx)))
         }),
@@ -493,13 +500,13 @@ impl Desktop {
             ui.colored_label(ACCENT, n);
         }
         #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-        self.updates.banner(ui, self.page == "Settings");
+        self.updates.banner(ui, self.page == "About");
         self.community.arrival(ui);
     }
 
     fn go(&mut self, ctx: &egui::Context, page: &'static str) {
         self.clear_page();
-        self.page = page;
+        self.page = if page == "Settings" { "Appearance" } else { page };
         match page {
             "Home" => self.browse(ctx, String::new()),
             "My list" => self.listing_saved = true,
@@ -507,6 +514,81 @@ impl Desktop {
             _ => {}
         }
         ctx.request_repaint();
+    }
+
+    /// The settings list beside the page it opened. Narrow windows put the
+    /// list above the page.
+    fn settings(&mut self, ui: &mut Ui) {
+        const LIST: f32 = 210.;
+        let ctx = ui.ctx().clone();
+        let mut target = None;
+        if ui.available_width() < 740. {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4., 4.);
+                for page in SETTINGS.iter().flat_map(|(_, pages)| *pages) {
+                    let font = egui::FontId::proportional(15.);
+                    let text = ui.painter().layout_no_wrap((*page).into(), font, Color32::WHITE);
+                    if form::entry(ui, page, self.page == *page, text.size().x + 24.) {
+                        target = Some(*page);
+                    }
+                }
+            });
+            ui.add_space(20.);
+            self.settings_page(ui);
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(LIST);
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    for (group, pages) in SETTINGS {
+                        ui.add_space(8.);
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.);
+                            ui.label(RichText::new(group).size(13.5).color(palette::FAINT));
+                        });
+                        ui.add_space(4.);
+                        for page in pages {
+                            if form::entry(ui, page, self.page == *page, LIST) {
+                                target = Some(*page);
+                            }
+                        }
+                        ui.add_space(14.);
+                    }
+                    if form::entry(ui, "Sign out", false, LIST) {
+                        target = Some("Sign out");
+                    }
+                });
+                ui.add_space(44.);
+                ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width().min(form::WIDTH));
+                    self.settings_page(ui);
+                });
+            });
+        }
+        if let Some(page) = target {
+            self.go(&ctx, page);
+        }
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui) {
+        self.status(ui);
+        let (hub, config) = self.session.as_ref().unwrap();
+        if SETTINGS[0].1.contains(&self.page) {
+            self.community.show(ui, hub, config, self.page);
+            return;
+        }
+        form::title(ui, self.page);
+        ui.add_space(8.);
+        ui.spacing_mut().item_spacing.y = 0.;
+        let mut changed = false;
+        #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+        if self.page == "About" {
+            changed = self.updates.settings(ui, &mut self.preferences.auto_update);
+        }
+        changed |= self.preferences.show(ui, self.page);
+        if changed {
+            self.persist();
+        }
     }
 
     /// The Plex-style bar across the top: the logo, the main pages, the
@@ -585,15 +667,33 @@ impl Desktop {
                 }
             });
         }
-        let name = self.session.as_ref().map(|(_, c)| c.user.name.clone()).unwrap_or_default();
+        let (mut name, mut picture) = (String::new(), None);
+        if let Some((hub, config)) = &self.session {
+            name = self.community.me(config).name.clone();
+            picture = self.community.picture(&ctx, hub, config);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let account = design::avatar(ui, &name);
+            let account = design::avatar(ui, &name, picture);
             egui::Popup::menu(&account).show(|ui| {
-                ui.set_min_width(180.);
-                ui.weak(&name);
-                for page in ["Profile", "Trackers", "Settings", "Sign out"] {
-                    if ui.selectable_label(self.page == page, page).clicked() {
+                const WIDTH: f32 = 220.;
+                ui.set_width(WIDTH);
+                ui.spacing_mut().item_spacing.y = 2.;
+                let (r, _) = ui.allocate_exact_size(vec2(WIDTH, 52.), egui::Sense::hover());
+                form::face(ui.painter(), r.left_center() + vec2(28., 0.), 17., &name, picture);
+                ui.painter().with_clip_rect(r).text(
+                    r.left_center() + vec2(56., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    &name,
+                    design::title(16.),
+                    Color32::WHITE,
+                );
+                ui.separator();
+                let settings = SETTINGS.iter().flat_map(|(_, pages)| *pages).any(|p| *p == self.page);
+                for page in ["Profile", "Settings", "Sign out"] {
+                    let here = self.page == page || page == "Settings" && settings && self.page != "Profile";
+                    if form::entry(ui, page, here, WIDTH) {
                         target = Some(page);
+                        ui.close();
                     }
                 }
             });
@@ -1524,7 +1624,6 @@ impl eframe::App for Desktop {
 impl Desktop {
     fn render(&mut self, ui: &mut Ui) {
         self.receive(ui.ctx());
-        design::theme(ui);
         ui.painter().rect_filled(ui.max_rect(), 0., BASE);
         if self.session.as_ref().is_some_and(|(h, _)| h.revoked()) {
             self.logout(true);
@@ -1543,8 +1642,10 @@ impl Desktop {
         if self.task.is_none() && ui.input(|i| i.viewport().fullscreen == Some(true)) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
+        // Escape closes an open menu before it leaves the page.
+        let menu = egui::Popup::is_any_open(ui.ctx());
         if ui.input(|i| {
-            i.key_pressed(egui::Key::Escape)
+            i.key_pressed(egui::Key::Escape) && !menu
                 || i.pointer.button_clicked(egui::PointerButton::Extra1)
                 || i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)
         }) {
@@ -1567,20 +1668,17 @@ impl Desktop {
                 }
                 let side = if self.details.is_some() { 0. } else { MARGIN };
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side as i8, 0)).show(ui, |ui| {
+                    if SETTINGS.iter().any(|(_, pages)| pages.contains(&self.page)) {
+                        self.settings(ui);
+                        ui.add_space(40.);
+                        return;
+                    }
                     if !under_bar {
                         self.status(ui);
                     }
                     let (hub, config) = self.session.as_ref().unwrap();
                     match self.page {
-                        "Requests" | "Chat" | "Trackers" | "Profile" => self.community.show(ui, hub, config, self.page),
-                        "Settings" => {
-                            let changed = self.preferences.show(ui);
-                            #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-                            let changed = self.updates.settings(ui, &mut self.preferences.auto_update) || changed;
-                            if changed {
-                                self.persist();
-                            }
-                        }
+                        "Requests" | "Chat" => self.community.show(ui, hub, config, self.page),
                         "Watch together" => {
                             self.room.panel(ui, config);
                             self.voice.ui(ui);
@@ -1639,6 +1737,32 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(text.contains(&"Sign in"));
             assert!(!text.iter().any(|s| s.contains(&app.password)));
+        }
+    }
+
+    #[tokio::test]
+    async fn every_settings_page_draws_and_leaves_choices_alone() {
+        let ctx = egui::Context::default();
+        design::fonts(&ctx);
+        design::theme(&ctx);
+        for size in [vec2(600., 460.), vec2(1160., 740.)] {
+            for page in SETTINGS[1].1 {
+                let mut app = Desktop { page, ..Desktop::default() };
+                app.preferences.volume = 72;
+                app.preferences.remember_volume = false;
+                let before = app.preferences.clone();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    app.preferences.show(ui, page);
+                    app.updates.settings(ui, &mut app.preferences.auto_update);
+                });
+                output.textures_delta.clear();
+                assert!(!output.shapes.is_empty());
+                assert_eq!(app.preferences, before, "{page}");
+            }
         }
     }
 

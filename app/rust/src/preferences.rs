@@ -1,4 +1,5 @@
 //! Account-scoped defaults. Never save media or Hub credentials with these.
+use crate::{form, languages, palette};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
@@ -56,62 +57,150 @@ impl Preferences {
                 .join(",");
         }
     }
-    pub fn show(&mut self, ui: &mut Ui) -> bool {
+    /// Draw one settings page. True when a choice changed.
+    pub fn show(&mut self, ui: &mut Ui, page: &str) -> bool {
         let before = self.clone();
-        ui.heading("Settings");
-        ui.weak("Saved on this device for your Hub account.");
-        for (section, heading) in
-            ["Library", "Playback", "Languages and subtitles", "Voice chat"].into_iter().enumerate()
-        {
-            ui.add_space(12.);
-            ui.separator();
-            ui.label(egui::RichText::new(heading).size(20.).strong());
-            match section {
-                0 => {
-                    ui.checkbox(&mut self.backdrops, "Show featured artwork");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Poster size");
-                        for (w, label) in [(112, "Small"), (142, "Medium"), (178, "Large")] {
-                            ui.selectable_value(&mut self.poster_width, w, label);
-                        }
+        match page {
+            "Appearance" => {
+                form::switch(
+                    ui,
+                    "Featured titles on Home",
+                    "Large artwork at the top of the home page.",
+                    &mut self.backdrops,
+                );
+                form::row(ui, "Poster size", "", |ui| {
+                    form::choices(ui, &mut self.poster_width, &[(112, "Small"), (142, "Medium"), (178, "Large")]);
+                });
+            }
+            "Playback" => {
+                form::switch(ui, "Resume where you left off", "", &mut self.resume);
+                form::switch(ui, "Play the next episode", "Only when you watch alone.", &mut self.autoplay);
+                form::switch(
+                    ui,
+                    "Smooth motion",
+                    "Makes camera pans less jerky. Uses more graphics power and applies to the next video you open.",
+                    &mut self.smooth_motion,
+                );
+                form::switch(
+                    ui,
+                    "Remember volume",
+                    "Start each video at the volume you last used.",
+                    &mut self.remember_volume,
+                );
+                if !self.remember_volume {
+                    form::row(ui, "Starting volume", "", |ui| {
+                        form::percent(ui, &mut self.volume, 0..=100, "Starting volume");
                     });
                 }
-                1 => {
-                    ui.checkbox(&mut self.smooth_motion, "Smooth motion for new videos on OpenGL");
-                    ui.checkbox(&mut self.resume, "Resume unfinished titles");
-                    ui.checkbox(&mut self.autoplay, "Play the next episode automatically when watching alone");
-                    ui.checkbox(&mut self.remember_volume, "Remember the last playback volume");
-                    ui.add(egui::Slider::new(&mut self.volume, 0..=100).text("Starting volume").suffix("%"));
-                }
-                2 => {
-                    ui.weak(
-                        "Enter preferred language codes in order, such as en,ml. Leave blank to use the file defaults.",
-                    );
-                    for (label, field) in [("Audio", &mut self.audio), ("Subtitles", &mut self.subtitles)] {
-                        ui.horizontal_wrapped(|ui| {
-                            let id = ui.label(label).id;
-                            ui.add(egui::TextEdit::singleline(field).char_limit(80)).labelled_by(id);
-                        });
-                    }
-                    ui.add(egui::Slider::new(&mut self.scale, 50..=250).text("Subtitle size").suffix("%"));
-                }
-                _ => {
-                    ui.add(
-                        egui::Slider::new(&mut self.duck, 0..=100)
-                            .text("Lower movie audio while others speak")
-                            .suffix("%"),
-                    );
-                }
             }
-        }
-        ui.add_space(12.);
-        #[cfg(any(windows, test))]
-        flutter::show(ui, self);
-        if ui.button("Restore defaults").clicked() {
-            *self = Self::default();
+            "Subtitles and audio" => {
+                languages_row(ui, "Subtitle languages", &mut self.subtitles);
+                languages_row(ui, "Audio languages", &mut self.audio);
+                form::row(ui, "Subtitle size", "", |ui| {
+                    form::percent(ui, &mut self.scale, 50..=250, "Subtitle size");
+                });
+                ui.add_space(16.);
+                sample(ui, self.scale);
+            }
+            "Voice chat" => {
+                form::row(ui, "Lower the movie when friends talk", "At 0% the movie keeps its volume.", |ui| {
+                    form::percent(ui, &mut self.duck, 0..=100, "Lower the movie when friends talk");
+                });
+            }
+            "About" => {
+                #[cfg(any(windows, test))]
+                flutter::show(ui, self);
+                form::row(ui, "Restore default settings", "Your account and My list stay as they are.", |ui| {
+                    if form::confirm(ui, "Restore", "Every setting on this PC goes back to its default.") {
+                        *self = Self::default();
+                    }
+                });
+            }
+            _ => {}
         }
         *self != before
     }
+}
+
+/// Preferred languages in order, by name. Saved as codes such as "en,ml".
+fn languages_row(ui: &mut Ui, label: &str, codes: &mut String) {
+    let mut list: Vec<String> = codes.split(',').filter(|c| !c.is_empty()).map(str::to_owned).collect();
+    let note = if list.is_empty() { "Uses each video's own choice." } else { "The first one a video has is used." };
+    ui.push_id(label, |ui| {
+        ui.add_space(14.);
+        ui.label(egui::RichText::new(label).size(16.).color(egui::Color32::WHITE));
+        ui.add_space(3.);
+        form::hint(ui, note);
+        ui.add_space(10.);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+            let mut gone = None;
+            for (i, code) in list.iter().enumerate() {
+                let name = languages::name(code);
+                let name = if name.is_empty() { code.to_uppercase() } else { name };
+                let chip = egui::Button::new(format!("{name}  ×")).min_size(egui::vec2(0., 36.));
+                if ui.add(chip).on_hover_text(format!("Remove {name}")).clicked() {
+                    gone = Some(i);
+                }
+            }
+            if let Some(i) = gone {
+                list.remove(i);
+            }
+            if list.len() < 8 {
+                let add = ui.add(
+                    egui::Button::new(egui::RichText::new("+ Add language").color(palette::ACCENT))
+                        .frame(false)
+                        .min_size(egui::vec2(0., 36.)),
+                );
+                egui::Popup::menu(&add).show(|ui| {
+                    ui.set_width(210.);
+                    egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        for (code, name) in languages::all() {
+                            if !list.iter().any(|c| languages::short(c) == code) && form::entry(ui, name, false, 200.) {
+                                list.push(code.into());
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        ui.add_space(14.);
+        let (end, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.), egui::Sense::hover());
+        ui.painter().hline(end.x_range(), end.center().y, (1., palette::OUTLINE));
+    });
+    let next = list.join(",");
+    if next != *codes {
+        *codes = next;
+    }
+}
+
+/// The lower part of a picture with a subtitle at its real proportion.
+fn sample(ui: &mut Ui, scale: u16) {
+    let width = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(egui::vec2(width, 170.), egui::Sense::hover());
+    let p = ui.painter().with_clip_rect(r);
+    p.rect_filled(r, palette::RADIUS, egui::Color32::from_rgb(58, 66, 92));
+    // mpv draws subtitles 38 units tall on a picture 720 units tall.
+    let size = width * 9. / 16. * 38. / 720. * f32::from(scale) / 100.;
+    let lay = |color| {
+        let mut job = egui::text::LayoutJob::simple(
+            "Save me a seat, it's starting.".into(),
+            egui::FontId::proportional(size),
+            color,
+            width - 40.,
+        );
+        job.halign = egui::Align::Center;
+        p.layout_job(job)
+    };
+    let (ink, edge) = (lay(egui::Color32::WHITE), lay(egui::Color32::BLACK));
+    let at = egui::pos2(r.center().x, r.bottom() - 16. - ink.size().y);
+    let w = (size / 18.).max(1.);
+    for (x, y) in [(-w, 0.), (w, 0.), (0., -w), (0., w), (-w, -w), (w, w), (-w, w), (w, -w)] {
+        p.galley(at + egui::vec2(x, y), edge.clone(), egui::Color32::BLACK);
+    }
+    p.galley(at, ink, egui::Color32::WHITE);
 }
 
 #[cfg(test)]

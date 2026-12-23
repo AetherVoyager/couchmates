@@ -1,6 +1,7 @@
 pub mod art;
 pub mod catalog;
 pub mod community;
+pub mod form;
 pub mod history;
 pub mod hub;
 mod languages;

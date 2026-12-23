@@ -2,7 +2,10 @@
 //! Dropping a session closes the receivers and stops outstanding HTTP work.
 mod alerts;
 mod upcoming;
-use crate::hub::{Hub, Live};
+use crate::{
+    form,
+    hub::{Hub, Live},
+};
 use couchmates_core::{api::*, rules};
 use eframe::egui::{self, Button, Color32, RichText, ScrollArea, TextEdit, Ui};
 use std::{
@@ -67,12 +70,6 @@ fn primary(ui: &mut Ui, label: &str, enabled: bool) -> bool {
     .clicked()
 }
 
-fn eyebrow(ui: &mut Ui, text: &str) {
-    ui.add_space(9.);
-    ui.label(RichText::new(text.to_uppercase()).size(12.).strong().color(GOLD));
-    ui.add_space(3.);
-}
-
 fn confirmed(ui: &mut Ui, label: &str) -> bool {
     ui.menu_button(label, |ui| {
         let accepted = ui.button(RichText::new(format!("Confirm {label}")).color(ALERT)).clicked();
@@ -83,6 +80,18 @@ fn confirmed(ui: &mut Ui, label: &str) -> bool {
     })
     .inner
     .unwrap_or(false)
+}
+
+fn service_name(service: &str) -> &str {
+    match service {
+        "trakt" => "Trakt",
+        "simkl" => "Simkl",
+        other => other,
+    }
+}
+
+async fn prepare(path: std::path::PathBuf) -> Result<Vec<u8>, String> {
+    tokio::task::spawn_blocking(move || crate::photo::prepare(&path)).await.map_err(|_| "Unable to prepare photo.")?
 }
 
 struct Link {
@@ -118,6 +127,8 @@ pub struct Community {
     next_beat: Option<Instant>,
     sharing: bool,
     profile: Option<Profile>,
+    /// The picture shown for the user: its path, then its download or texture.
+    portrait: Option<(String, Job<egui::ColorImage>, Option<egui::TextureHandle>)>,
     photo: Job<Vec<u8>>,
     preview: Option<(egui::TextureHandle, Vec<u8>)>,
     name: String,
@@ -375,7 +386,7 @@ impl Community {
         let h = hub.clone();
         let channel = self.channel.clone();
         self.job = match self.page.as_str() {
-            "Profile" => launch(ctx, async move { h.profile().await.map(Reply::Profile) }),
+            "Profile" | "Password and devices" => launch(ctx, async move { h.profile().await.map(Reply::Profile) }),
             "Requests" => launch(ctx, async move { h.requests().await.map(Reply::Board) }),
             "Trackers" => launch(ctx, async move { h.trackers().await.map(Reply::Trackers) }),
             "Chat" => launch(ctx, async move {
@@ -410,7 +421,18 @@ impl Community {
         }
         ui.spacing_mut().item_spacing = egui::vec2(10., 8.);
         ui.spacing_mut().button_padding = egui::vec2(12., 7.);
+        let settings = matches!(page, "Profile" | "Password and devices" | "Trackers");
         ui.horizontal_wrapped(|ui| {
+            if settings {
+                form::title(ui, page);
+                if self.job.is_some() {
+                    ui.spinner();
+                } else if self.error.is_some() && form::button(ui, "Try again") {
+                    self.error = None;
+                    self.refresh = true;
+                }
+                return;
+            }
             ui.heading(RichText::new(page).size(30.).strong());
             if page == "Chat" {
                 if self.connected {
@@ -438,6 +460,7 @@ impl Community {
         ui.push_id(page, |ui| match page {
             "Chat" => self.chat(ui, hub, config),
             "Profile" => self.account(ui, hub),
+            "Password and devices" => self.security(ui, hub),
             "Requests" => self.requests(ui, hub, config),
             "Trackers" => self.tracking(ui, hub),
             _ => {}
@@ -526,191 +549,262 @@ impl Community {
         }
     }
 
+    /// The signed-in user, with any change made since sign-in.
+    pub fn me<'a>(&'a self, config: &'a AppConfig) -> &'a UserInfo {
+        self.profile.as_ref().map_or(&config.user, |p| &p.user)
+    }
+
+    /// The signed-in user's picture, once it has arrived from the Hub.
+    pub fn picture(&mut self, ctx: &egui::Context, hub: &Hub, config: &AppConfig) -> Option<egui::TextureId> {
+        let Some(path) = self.me(config).photo.clone() else {
+            self.portrait = None;
+            return None;
+        };
+        if self.portrait.as_ref().is_none_or(|(known, ..)| *known != path) {
+            let (h, from) = (hub.clone(), path.clone());
+            let job = launch(ctx, async move {
+                let bytes = h.photo(&from).await.ok_or("")?;
+                tokio::task::spawn_blocking(move || crate::photo::pixels(&bytes))
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(String::new)
+            });
+            self.portrait = Some((path, job, None));
+        }
+        let (_, job, texture) = self.portrait.as_mut()?;
+        if let Some(Ok(pixels)) = take(job) {
+            *texture = Some(ctx.load_texture("Profile photo", pixels, egui::TextureOptions::LINEAR));
+        }
+        texture.as_ref().map(|t| t.id())
+    }
+
     fn account(&mut self, ui: &mut Ui, hub: &Hub) {
         let Some(profile) = &self.profile else { return };
-        eyebrow(ui, "Public profile");
-        if self.job.is_none()
-            && let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
-        {
-            self.preview = None;
-            self.error = None;
-            self.photo = launch(ui.ctx(), async move {
-                tokio::task::spawn_blocking(move || crate::photo::prepare(&path))
-                    .await
-                    .map_err(|_| "Unable to prepare photo.")?
-            });
+        let ready = self.job.is_none();
+        let mut chosen = None;
+        if ready {
+            chosen = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
         }
         if let Some(result) = take(&mut self.photo) {
             match result {
-                Err(e) => self.error = Some(e),
+                Err(e) => self.error = Some(e).filter(|e| !e.is_empty()),
                 Ok(bytes) => {
-                    if let Ok(img) = image::load_from_memory(&bytes) {
-                        let pixels = img.to_rgb8();
-                        let preview = egui::ColorImage::from_rgb(
-                            [pixels.width() as usize, pixels.height() as usize],
-                            pixels.as_raw(),
-                        );
+                    if let Some(pixels) = crate::photo::pixels(&bytes) {
                         let texture =
-                            ui.ctx().load_texture("Profile photo preview", preview, egui::TextureOptions::LINEAR);
+                            ui.ctx().load_texture("Profile photo preview", pixels, egui::TextureOptions::LINEAR);
                         self.preview = Some((texture, bytes));
                     }
                 }
             }
         }
-        if self.photo.is_some() {
-            ui.spinner();
-        } else if let Some((texture, bytes)) = &self.preview {
-            let mut close = false;
-            ui.horizontal(|ui| {
-                ui.image((texture.id(), egui::vec2(96., 96.)));
-                ui.vertical(|ui| {
-                    ui.label("This photo will be visible to people on your Hub.");
-                    if primary(ui, "Upload photo", self.job.is_none()) {
-                        use base64::Engine;
-                        let image = base64::engine::general_purpose::STANDARD.encode(bytes);
-                        let h = hub.clone();
-                        self.job = launch(ui.ctx(), async move {
-                            h.upload_photo(&ProfilePhotoUpload { image }).await.map(Reply::Profile)
-                        });
-                        close = true;
-                    }
-                    close |= ui.button("Cancel").clicked();
-                });
-            });
-            if close {
-                self.preview = None;
-            }
-        } else {
-            ui.weak("Drop a JPEG, PNG or WebP here to preview a new photo.");
-        }
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Display name");
-            ui.add(TextEdit::singleline(&mut self.name).char_limit(60).desired_width(250.)).labelled_by(label.id);
-            let name = self.name.trim();
-            if primary(ui, "Save name", self.job.is_none() && !name.is_empty() && name != profile.user.name) {
-                let (h, name) = (hub.clone(), name.to_owned());
-                self.job = launch(ui.ctx(), async move { h.rename(&ProfileUpdate { name }).await.map(Reply::Profile) });
-            }
-            if profile.user.photo.is_some() && self.job.is_none() && confirmed(ui, "Remove photo") {
-                let h = hub.clone();
-                self.job = launch(ui.ctx(), async move { h.remove_photo().await.map(Reply::Profile) });
-            }
-        });
-        ui.checkbox(&mut self.sharing, "Show friends what I’m watching for this session");
-        ui.colored_label(MUTED, "Your Hub can still receive playback details when sharing is off.");
-        ui.separator();
-        eyebrow(ui, "Signed-in devices");
-        for device in &profile.devices {
-            ui.push_id(&device.id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&device.name);
-                    if device.current {
-                        ui.colored_label(GREEN, "This device");
-                    } else {
-                        ui.colored_label(MUTED, format!("Last seen {}", age(device.last_seen)));
-                        if self.job.is_none() && confirmed(ui, "Sign out device") {
+        let current = self.portrait.as_ref().and_then(|(_, _, texture)| texture.as_ref());
+        let picture = self.preview.as_ref().map(|(texture, _)| texture).or(current).map(|t| t.id());
+        let mut browse = false;
+        let mut close = false;
+        ui.add_space(14.);
+        ui.horizontal(|ui| {
+            const RADIUS: f32 = 56.;
+            let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(RADIUS * 2.), egui::Sense::hover());
+            form::face(ui.painter(), r.center(), RADIUS, &profile.user.name, picture);
+            ui.add_space(14.);
+            ui.vertical(|ui| {
+                ui.add_space(8.);
+                ui.spacing_mut().item_spacing.y = 2.;
+                let name = RichText::new(&profile.user.name).size(24.).strong().color(Color32::WHITE);
+                ui.add(egui::Label::new(name).truncate());
+                if self.preview.is_some() {
+                    form::hint(ui, "Everyone on your Hub will see this photo.");
+                } else if let Some(username) = &profile.user.username {
+                    form::hint(ui, &format!("Signs in as {username}"));
+                }
+                ui.add_space(12.);
+                ui.horizontal(|ui| {
+                    if self.photo.is_some() {
+                        ui.spinner();
+                    } else if let Some((_, bytes)) = &self.preview {
+                        if form::primary(ui, "Use this photo", ready) {
+                            use base64::Engine;
+                            let image = base64::engine::general_purpose::STANDARD.encode(bytes);
                             let h = hub.clone();
-                            let device_id = device.id.clone();
                             self.job = launch(ui.ctx(), async move {
-                                h.sign_out_device(&DeviceSignOut { device_id }).await?;
-                                Ok(Reply::Done("Device signed out."))
+                                h.upload_photo(&ProfilePhotoUpload { image }).await.map(Reply::Profile)
                             });
+                            close = true;
+                        }
+                        close |= form::button(ui, "Cancel");
+                    } else {
+                        let has = profile.user.photo.is_some();
+                        browse = form::button(ui, if has { "Change photo" } else { "Add a photo" });
+                        if has && form::confirm(ui, "Remove", "Your initial shows instead of the photo.") && ready {
+                            let h = hub.clone();
+                            self.job = launch(ui.ctx(), async move { h.remove_photo().await.map(Reply::Profile) });
                         }
                     }
-                })
+                });
             });
+        });
+        if close {
+            self.preview = None;
         }
-        ui.separator();
-        ui.collapsing("Change password", |ui| {
-            for (title, field) in [
-                ("Current password", &mut self.current_password),
-                ("New password", &mut self.password),
-                ("Repeat new password", &mut self.confirm_password),
-            ] {
-                let label = ui.label(title);
-                ui.add(TextEdit::singleline(field).password(true).desired_width(300.)).labelled_by(label.id);
-            }
-            if primary(ui, "Update password", self.job.is_none() && !self.current_password.is_empty()) {
-                if let Some(problem) = rules::password_problem(&self.password) {
-                    self.error = Some(problem);
-                } else if self.password != self.confirm_password {
-                    self.error = Some("The passwords do not match.".into());
-                } else {
-                    let h = hub.clone();
-                    let body = PasswordChangeRequest {
-                        current_password: std::mem::take(&mut self.current_password),
-                        new_password: std::mem::take(&mut self.password),
-                    };
-                    self.confirm_password.clear();
-                    self.job = launch(ui.ctx(), async move {
-                        h.change_password(&body).await?;
-                        Ok(Reply::Done("Password updated."))
-                    });
-                }
+        if browse {
+            // Opened here, on the window's own thread. An empty error means
+            // the user closed the dialog.
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Choose a profile photo")
+                .add_filter("Photos", &["jpg", "jpeg", "png", "webp"])
+                .pick_file();
+            self.error = None;
+            self.photo = launch(ui.ctx(), async move {
+                let file = dialog.await.ok_or("")?;
+                prepare(file.path().to_owned()).await
+            });
+        } else if let Some(path) = chosen {
+            self.preview = None;
+            self.error = None;
+            self.photo = launch(ui.ctx(), prepare(path));
+        }
+        ui.add_space(18.);
+        ui.spacing_mut().item_spacing.y = 0.;
+        form::row(ui, "Display name", "What friends see.", |ui| {
+            let name = self.name.trim();
+            let changed = ready && !name.is_empty() && name != profile.user.name;
+            let mut save = form::primary(ui, "Save", changed);
+            let width = ui.available_width().min(210.);
+            let edit = form::field(ui, &mut self.name, width, 60, false, "Display name");
+            save |= changed && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if save {
+                let (h, name) = (hub.clone(), self.name.trim().to_owned());
+                self.job = launch(ui.ctx(), async move { h.rename(&ProfileUpdate { name }).await.map(Reply::Profile) });
             }
         });
+        form::switch(
+            ui,
+            "Show friends what I'm watching",
+            "Turns off again when you close the app. Your Hub still gets playback details.",
+            &mut self.sharing,
+        );
+    }
+
+    fn security(&mut self, ui: &mut Ui, hub: &Hub) {
+        let Some(profile) = &self.profile else { return };
+        let ready = self.job.is_none();
+        ui.spacing_mut().item_spacing.y = 0.;
+        form::group(ui, "Signed-in devices");
+        for device in &profile.devices {
+            ui.push_id(&device.id, |ui| {
+                let seen = if device.current {
+                    "This device".to_owned()
+                } else {
+                    format!("Last used {}", age(device.last_seen).to_lowercase())
+                };
+                form::row(ui, &device.name, &seen, |ui| {
+                    if !device.current
+                        && form::confirm(ui, "Sign out", "That device will need your password to get back in.")
+                        && ready
+                    {
+                        let h = hub.clone();
+                        let device_id = device.id.clone();
+                        self.job = launch(ui.ctx(), async move {
+                            h.sign_out_device(&DeviceSignOut { device_id }).await?;
+                            Ok(Reply::Done("Device signed out."))
+                        });
+                    }
+                });
+            });
+        }
+        form::group(ui, "Change password");
+        for (title, text) in [
+            ("Current password", &mut self.current_password),
+            ("New password", &mut self.password),
+            ("Repeat new password", &mut self.confirm_password),
+        ] {
+            form::row(ui, title, "", |ui| {
+                let width = ui.available_width().min(260.);
+                form::field(ui, text, width, 256, true, title);
+            });
+        }
+        ui.add_space(16.);
+        let filled = [&self.current_password, &self.password, &self.confirm_password].iter().all(|p| !p.is_empty());
+        if form::primary(ui, "Change password", ready && filled) {
+            if let Some(problem) = rules::password_problem(&self.password) {
+                self.error = Some(problem);
+            } else if self.password != self.confirm_password {
+                self.error = Some("The new passwords do not match.".into());
+            } else {
+                let h = hub.clone();
+                let body = PasswordChangeRequest {
+                    current_password: std::mem::take(&mut self.current_password),
+                    new_password: std::mem::take(&mut self.password),
+                };
+                self.confirm_password.clear();
+                self.job = launch(ui.ctx(), async move {
+                    h.change_password(&body).await?;
+                    Ok(Reply::Done("Password changed."))
+                });
+            }
+        }
     }
 
     fn tracking(&mut self, ui: &mut Ui, hub: &Hub) {
         let Some(trackers) = &self.trackers else { return };
-        ui.colored_label(MUTED, "Manage the watch history accounts linked to your Hub.");
-        if !trackers.trackers.iter().any(|t| t.available) {
-            ui.label("Ask your Hub admin to enable Trakt or Simkl.");
-        }
+        ui.spacing_mut().item_spacing.y = 0.;
+        form::hint(ui, "Keep your watch history on Trakt or Simkl up to date as you watch.");
+        ui.add_space(12.);
         for tracker in &trackers.trackers {
-            ui.separator();
-            ui.push_id(&tracker.service, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let name = match tracker.service.as_str() {
-                        "trakt" => "Trakt",
-                        "simkl" => "Simkl",
-                        other => other,
-                    };
-                    ui.label(RichText::new(name).size(21.).strong());
-                    let service = TrackerRequest { service: tracker.service.clone() };
-                    if tracker.linked {
-                        ui.colored_label(GREEN, tracker.username.as_deref().unwrap_or("Linked"));
-                        if self.job.is_none() && confirmed(ui, "Unlink") {
-                            let h = hub.clone();
-                            self.job = launch(ui.ctx(), async move {
-                                h.tracker_unlink(&service).await?;
-                                Ok(Reply::Done("Account unlinked."))
-                            });
-                        }
-                    } else if !tracker.available {
-                        ui.colored_label(MUTED, "Unavailable");
-                    } else if primary(ui, "Link account", self.job.is_none() && self.link.is_none()) {
+            let name = service_name(&tracker.service);
+            let status = match (&tracker.username, tracker.linked, tracker.available) {
+                (Some(user), true, _) => format!("Linked as {user}"),
+                (None, true, _) => "Linked".into(),
+                (_, _, true) => "Not linked".into(),
+                _ => "Ask your Hub admin to turn this on.".into(),
+            };
+            form::row(ui, name, &status, |ui| {
+                let service = TrackerRequest { service: tracker.service.clone() };
+                let ready = self.job.is_none();
+                if tracker.linked {
+                    if form::confirm(ui, "Unlink", "New watches will no longer be sent there.") && ready {
                         let h = hub.clone();
                         self.job = launch(ui.ctx(), async move {
-                            let token = h.tracker_link(&service).await?;
-                            Ok(Reply::Link(service, token))
+                            h.tracker_unlink(&service).await?;
+                            Ok(Reply::Done("Account unlinked."))
                         });
                     }
-                })
+                } else if tracker.available
+                    && self.link.as_ref().is_none_or(|l| l.service.service != tracker.service)
+                    && form::primary(ui, "Link account", ready && self.link.is_none())
+                {
+                    let h = hub.clone();
+                    self.job = launch(ui.ctx(), async move {
+                        let token = h.tracker_link(&service).await?;
+                        Ok(Reply::Link(service, token))
+                    });
+                }
             });
         }
         if let Some(link) = &self.link {
             let now = Instant::now();
-            eyebrow(ui, &format!("Authorize {}", link.service.service));
-            ui.label("Open this address in your browser and enter the code.");
-            ui.horizontal_wrapped(|ui| {
-                ui.label(&link.token.verification_url);
-                if ui.button("Copy address").clicked() {
-                    ui.ctx().copy_text(link.token.verification_url.clone());
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&link.token.user_code).size(26.).monospace().color(GOLD));
-                if ui.button("Copy code").clicked() {
+            form::group(ui, &format!("Link {}", service_name(&link.service.service)));
+            form::hint(ui, &format!("Enter this code at {}", link.token.verification_url));
+            ui.add_space(12.);
+            ui.label(RichText::new(&link.token.user_code).size(38.).strong().color(GOLD));
+            ui.add_space(14.);
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                if form::primary(ui, "Copy code and open site", true) {
                     ui.ctx().copy_text(link.token.user_code.clone());
+                    if link.token.verification_url.starts_with("https://") {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&link.token.verification_url));
+                    }
                 }
+                cancel = form::button(ui, "Cancel");
             });
             if now >= link.expires {
                 self.link = None;
                 self.job = None;
                 self.error = Some("This code expired. Start again to get another.".into());
                 ui.ctx().request_repaint();
-            } else if ui.button("Cancel linking").clicked() {
+            } else if cancel {
                 self.link = None;
                 self.job = None;
             } else if self.job.is_none() {

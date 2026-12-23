@@ -21,9 +21,12 @@ pub fn fonts(ctx: &Context) {
 pub fn title(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("Display".into()))
 }
-pub fn theme(ui: &mut Ui) {
+/// Applies to every page, menu and popup.
+pub fn theme(ctx: &Context) {
+    ctx.all_styles_mut(style);
+}
+fn style(style: &mut Style) {
     use couchmates_desktop::palette::{CARD, OUTLINE, RADIUS, RAISED};
-    let style = ui.style_mut();
     for key in [TextStyle::Body, TextStyle::Button] {
         style.text_styles.insert(key, FontId::proportional(15.));
     }
@@ -228,23 +231,15 @@ pub fn search_pill(ui: &mut Ui, query: &mut String, width: f32) -> Response {
         TextEdit::singleline(query).hint_text("Search movies and shows").frame(Frame::NONE).align(Align2::LEFT_CENTER),
     )
 }
-/// A circle with the user's initial, which opens the account menu.
-pub fn avatar(ui: &mut Ui, name: &str) -> Response {
+/// The user's picture or initial, which opens the account menu.
+pub fn avatar(ui: &mut Ui, name: &str, picture: Option<TextureId>) -> Response {
     let (r, hit) = ui.allocate_exact_size(vec2(38., 38.), Sense::click());
     hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Account"));
     let p = ui.painter();
-    p.circle_filled(r.center(), 17., ACCENT);
+    couchmates_desktop::form::face(p, r.center(), 17., name, picture);
     if hit.hovered() || hit.has_focus() {
         p.circle_stroke(r.center(), 19., (2., Color32::WHITE));
     }
-    let initial = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-    p.text(
-        r.center(),
-        Align2::CENTER_CENTER,
-        initial,
-        FontId::proportional(15.),
-        couchmates_desktop::palette::ON_ACCENT,
-    );
     hit.on_hover_text("Account")
 }
 /// A vertical fade over a rectangle, top colour to bottom colour.
