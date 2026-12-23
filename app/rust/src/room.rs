@@ -198,7 +198,7 @@ impl Room {
     }
 
     pub fn panel(&mut self, ui: &mut Ui, config: &AppConfig) {
-        const GOLD: Color32 = Color32::from_rgb(255, 190, 100);
+        const GOLD: Color32 = crate::palette::ACCENT;
         ui.scope(|ui| {
             ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
             ui.heading("Watch together");

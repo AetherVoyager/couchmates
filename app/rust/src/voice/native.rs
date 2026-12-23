@@ -90,7 +90,7 @@ impl Session {
             })
             .inner;
         if let Some(error) = s.warning {
-            ui.colored_label(egui::Color32::from_rgb(255, 190, 100), error);
+            ui.colored_label(crate::palette::ACCENT, error);
         }
         if s.connected && !closed {
             if s.mic {

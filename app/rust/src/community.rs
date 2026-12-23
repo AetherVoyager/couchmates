@@ -12,8 +12,8 @@ use std::{
 use tokio::sync::oneshot;
 pub use upcoming::date as release_date;
 
-const INK: Color32 = Color32::from_rgb(16, 19, 26);
-const GOLD: Color32 = Color32::from_rgb(255, 190, 100);
+const INK: Color32 = crate::palette::ON_ACCENT;
+const GOLD: Color32 = crate::palette::ACCENT;
 const MUTED: Color32 = Color32::from_rgb(171, 181, 201);
 const GREEN: Color32 = Color32::from_rgb(117, 220, 175);
 const ALERT: Color32 = Color32::from_rgb(255, 152, 148);
@@ -804,7 +804,7 @@ impl Community {
         egui::Frame::new().fill(Color32::from_rgb(25, 30, 41)).inner_margin(12).corner_radius(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ScrollArea::vertical()
-                .id_salt(&self.channel)
+                .id_salt(("messages", &self.channel))
                 .stick_to_bottom(true)
                 .max_height(height)
                 .auto_shrink([false, false])
@@ -888,7 +888,7 @@ impl Community {
         ui.horizontal(|ui| {
             let edit = ui.add(
                 TextEdit::singleline(&mut self.draft)
-                    .id_salt(&self.channel)
+                    .id_salt(("draft", &self.channel))
                     .hint_text(if self.channel == rules::PUBLIC_CHANNEL {
                         "Message everyone"
                     } else {

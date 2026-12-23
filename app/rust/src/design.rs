@@ -22,19 +22,23 @@ pub fn title(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("Display".into()))
 }
 pub fn theme(ui: &mut Ui) {
+    use couchmates_desktop::palette::{CARD, OUTLINE, RADIUS, RAISED};
     let style = ui.style_mut();
     for key in [TextStyle::Body, TextStyle::Button] {
-        style.text_styles.insert(key, FontId::proportional(16.));
+        style.text_styles.insert(key, FontId::proportional(15.));
     }
-    style.text_styles.insert(TextStyle::Heading, title(25.));
+    style.text_styles.insert(TextStyle::Heading, title(24.));
     style.spacing.item_spacing = vec2(12., 9.);
-    style.spacing.button_padding = vec2(14., 9.);
+    style.spacing.button_padding = vec2(14., 8.);
     let v = &mut style.visuals;
-    v.override_text_color = Some(Color32::from_rgb(234, 232, 228));
+    v.override_text_color = Some(Color32::from_rgb(236, 237, 245));
     v.panel_fill = BASE;
-    v.window_fill = Color32::from_rgb(23, 27, 36);
-    v.window_corner_radius = CornerRadius::ZERO;
-    v.selection.bg_fill = Color32::from_rgb(117, 73, 27);
+    v.window_fill = CARD;
+    v.window_stroke = Stroke::new(1., OUTLINE);
+    v.window_corner_radius = CornerRadius::same(RADIUS + 2);
+    v.menu_corner_radius = CornerRadius::same(RADIUS + 2);
+    v.extreme_bg_color = Color32::from_rgb(0x12, 0x13, 0x23);
+    v.selection.bg_fill = Color32::from_rgb(0x3A, 0x47, 0x80);
     v.selection.stroke = Stroke::new(1.5, ACCENT);
     for w in [
         &mut v.widgets.active,
@@ -43,21 +47,229 @@ pub fn theme(ui: &mut Ui) {
         &mut v.widgets.noninteractive,
         &mut v.widgets.open,
     ] {
-        w.corner_radius = CornerRadius::ZERO;
+        w.corner_radius = CornerRadius::same(RADIUS);
         w.expansion = 0.;
     }
-    v.widgets.hovered.bg_stroke = Stroke::new(1.5, ACCENT);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 43, 54);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(53, 59, 72);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1., OUTLINE);
+    v.widgets.hovered.bg_stroke = Stroke::new(1., ACCENT);
+    v.widgets.inactive.weak_bg_fill = CARD;
+    v.widgets.inactive.bg_fill = CARD;
+    v.widgets.hovered.weak_bg_fill = RAISED;
+    v.widgets.active.weak_bg_fill = RAISED;
+    v.widgets.open.weak_bg_fill = RAISED;
 }
+/// The couch-cradle mark (a sofa holding a play button), as in the Flutter
+/// app's couch_mark.dart and tool/make_logo.py.
 pub fn mark(p: &Painter, center: Pos2, size: f32) {
     let at = |x: f32, y: f32| center + vec2(x - 50., y - 50.) * (size / 100.);
-    for (x, y, w, h) in
-        [(8., 34., 14., 40.), (78., 34., 14., 40.), (8., 60., 84., 14.), (15., 70., 8., 12.), (77., 70., 8., 12.)]
-    {
-        p.rect_filled(Rect::from_min_max(at(x, y), at(x + w, y + h)), 1., ACCENT);
+    for (x0, y0, x1, y1, r) in [
+        (8., 34., 22., 74., 3.),
+        (78., 34., 92., 74., 3.),
+        (8., 60., 92., 74., 3.),
+        (15., 70., 23., 82., 1.),
+        (77., 70., 85., 82., 1.),
+    ] {
+        p.rect_filled(Rect::from_min_max(at(x0, y0), at(x1, y1)), r * size / 100., ACCENT);
     }
     p.add(Shape::convex_polygon(vec![at(40., 20.), at(40., 50.), at(66., 35.)], ACCENT, Stroke::NONE));
+}
+/// The app icon: the mark on its rounded indigo-black tile.
+pub fn logo(p: &Painter, rect: Rect) {
+    p.rect_filled(rect, rect.width() * 0.22, couchmates_desktop::palette::TILE);
+    mark(p, rect.center(), rect.width() * 0.78);
+}
+
+/// The bright call to action: white with dark text, like the Flutter app's.
+pub fn primary(ui: &mut Ui, icon: Option<Glyph>, text: &str) -> Response {
+    action(ui, icon, text, Color32::WHITE, Color32::from_rgb(20, 20, 30), Stroke::NONE)
+}
+/// A translucent action that sits on artwork.
+pub fn secondary(ui: &mut Ui, icon: Option<Glyph>, text: &str) -> Response {
+    action(
+        ui,
+        icon,
+        text,
+        Color32::from_white_alpha(28),
+        Color32::WHITE,
+        Stroke::new(1., Color32::from_white_alpha(60)),
+    )
+}
+fn action(ui: &mut Ui, icon: Option<Glyph>, text: &str, fill: Color32, ink: Color32, stroke: Stroke) -> Response {
+    let font = FontId::proportional(16.);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let pad = if icon.is_some() { 46. } else { 24. };
+    let size = vec2(galley.size().x + pad + 22., 46.);
+    let (r, hit) = ui.allocate_exact_size(size, Sense::click());
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let lift = if hit.hovered() || hit.has_focus() { 1.12 } else { 1. };
+    let fill = if fill == Color32::WHITE {
+        if lift > 1. { Color32::from_rgb(222, 226, 255) } else { fill }
+    } else {
+        Color32::from_white_alpha((fill.a() as f32 * lift * 1.5) as u8)
+    };
+    let p = ui.painter();
+    p.rect(r, couchmates_desktop::palette::RADIUS, fill, stroke, StrokeKind::Inside);
+    if hit.has_focus() {
+        p.rect_stroke(r.expand(2.), couchmates_desktop::palette::RADIUS + 2, (2., ACCENT), StrokeKind::Outside);
+    }
+    let mut x = r.left() + 22.;
+    if let Some(icon) = icon {
+        glyph(p, pos2(x + 9., r.center().y), icon, ink);
+        x += 26.;
+    }
+    p.galley(pos2(x, r.center().y - galley.size().y / 2.), galley, ink);
+    hit
+}
+
+#[derive(Clone, Copy)]
+pub enum Glyph {
+    Play,
+    Plus,
+    Check,
+    Info,
+    People,
+    Back,
+    Search,
+    Down,
+    Versions,
+}
+/// Small line icons drawn on a 20-unit grid around `c`.
+pub fn glyph(p: &Painter, c: Pos2, icon: Glyph, ink: Color32) {
+    let line = |pts: &[(f32, f32)]| {
+        p.add(Shape::line(pts.iter().map(|&(x, y)| c + vec2(x, y)).collect(), (1.9, ink)));
+    };
+    match icon {
+        Glyph::Play => {
+            p.add(Shape::convex_polygon(
+                vec![c + vec2(-5., -8.), c + vec2(-5., 8.), c + vec2(8., 0.)],
+                ink,
+                Stroke::NONE,
+            ));
+        }
+        Glyph::Plus => {
+            line(&[(-7., 0.), (7., 0.)]);
+            line(&[(0., -7.), (0., 7.)]);
+        }
+        Glyph::Check => line(&[(-7., 0.), (-2., 5.), (7., -5.)]),
+        Glyph::Info => {
+            p.circle_stroke(c, 8., (1.7, ink));
+            line(&[(0., -1.), (0., 4.5)]);
+            p.circle_filled(c + vec2(0., -4.), 1.2, ink);
+        }
+        Glyph::People => {
+            p.circle_stroke(c + vec2(-3., -4.), 3.5, (1.7, ink));
+            p.circle_stroke(c + vec2(5., -3.), 2.6, (1.7, ink));
+            line(&[(-9., 7.), (-9., 5.), (-6., 2.), (0., 2.), (3., 5.), (3., 7.)]);
+            line(&[(5., 2.), (8., 4.), (8., 7.)]);
+        }
+        Glyph::Back => {
+            line(&[(8., 0.), (-7., 0.)]);
+            line(&[(-1., -6.), (-7., 0.), (-1., 6.)]);
+        }
+        Glyph::Search => {
+            p.circle_stroke(c + vec2(-2., -2.), 5.5, (1.7, ink));
+            line(&[(2., 2.), (7., 7.)]);
+        }
+        Glyph::Down => line(&[(-4., -2.), (0., 2.), (4., -2.)]),
+        Glyph::Versions => {
+            for y in [-5., 0., 5.] {
+                line(&[(-7., y), (7., y)]);
+            }
+        }
+    }
+}
+/// A round icon button on artwork, such as the details page's Back.
+pub fn round(ui: &mut Ui, icon: Glyph, label: &str) -> Response {
+    let (r, hit) = ui.allocate_exact_size(vec2(44., 44.), Sense::click());
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let hot = hit.hovered() || hit.has_focus();
+    let p = ui.painter();
+    p.circle_filled(r.center(), 21., Color32::from_black_alpha(if hot { 200 } else { 140 }));
+    p.circle_stroke(r.center(), 21., (1., Color32::from_white_alpha(if hot { 140 } else { 70 })));
+    glyph(p, r.center(), icon, Color32::WHITE);
+    hit.on_hover_text(label)
+}
+/// A menu-bar tab: text with an accent underline when it is the current page.
+pub fn tab(ui: &mut Ui, text: &str, active: bool, dot: bool, menu: bool) -> Response {
+    let font = FontId::proportional(15.);
+    let ink = if active { Color32::WHITE } else { couchmates_desktop::palette::MUTED };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let extra = if menu { 16. } else { 0. };
+    let (r, hit) = ui.allocate_exact_size(vec2(galley.size().x + extra + 8., 40.), Sense::click());
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let ink = if hit.hovered() || hit.has_focus() { Color32::WHITE } else { ink };
+    let p = ui.painter();
+    let top = pos2(r.left() + 4., r.center().y - galley.size().y / 2.);
+    p.galley(top, galley.clone(), ink);
+    if menu {
+        glyph(p, pos2(r.right() - 9., r.center().y + 1.), Glyph::Down, ink);
+    }
+    if active {
+        let y = r.center().y + galley.size().y / 2. + 6.;
+        p.line_segment(
+            [pos2(top.x + galley.size().x / 2. - 10., y), pos2(top.x + galley.size().x / 2. + 10., y)],
+            (2.5, ACCENT),
+        );
+    }
+    if dot {
+        p.circle_filled(pos2(top.x + galley.size().x + 4., top.y + 2.), 3.5, ACCENT);
+    }
+    hit
+}
+/// The search pill of the menu bar.
+pub fn search_pill(ui: &mut Ui, query: &mut String, width: f32) -> Response {
+    let (r, _) = ui.allocate_exact_size(vec2(width, 38.), Sense::hover());
+    let p = ui.painter();
+    p.rect(r, 19., Color32::from_black_alpha(110), Stroke::new(1., Color32::from_white_alpha(45)), StrokeKind::Inside);
+    glyph(p, pos2(r.left() + 20., r.center().y), Glyph::Search, couchmates_desktop::palette::MUTED);
+    let field = Rect::from_min_max(pos2(r.left() + 36., r.top() + 4.), pos2(r.right() - 14., r.bottom() - 4.));
+    ui.put(
+        field,
+        TextEdit::singleline(query).hint_text("Search movies and shows").frame(Frame::NONE).align(Align2::LEFT_CENTER),
+    )
+}
+/// A circle with the user's initial, which opens the account menu.
+pub fn avatar(ui: &mut Ui, name: &str) -> Response {
+    let (r, hit) = ui.allocate_exact_size(vec2(38., 38.), Sense::click());
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Account"));
+    let p = ui.painter();
+    p.circle_filled(r.center(), 17., ACCENT);
+    if hit.hovered() || hit.has_focus() {
+        p.circle_stroke(r.center(), 19., (2., Color32::WHITE));
+    }
+    let initial = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        initial,
+        FontId::proportional(15.),
+        couchmates_desktop::palette::ON_ACCENT,
+    );
+    hit.on_hover_text("Account")
+}
+/// A vertical fade over a rectangle, top colour to bottom colour.
+pub fn fade(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
+    gradient(p, r, top, bottom);
+}
+/// A horizontal fade, left colour to right colour.
+pub fn fade_across(p: &Painter, r: Rect, left: Color32, right: Color32) {
+    let mut mesh = Mesh::default();
+    for (v, c) in [(r.left_top(), left), (r.right_top(), right), (r.right_bottom(), right), (r.left_bottom(), left)] {
+        mesh.colored_vertex(v, c);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 3, 0);
+    p.add(mesh);
+}
+/// Drop symbols the bundled fonts can't draw (emoji in stream names), which
+/// otherwise show as empty boxes, and tidy the spacing left behind.
+pub fn plain(text: &str) -> String {
+    let kept: String = text
+        .chars()
+        .map(|c| if (c as u32) >= 0x2190 && !c.is_alphanumeric() && c != '·' { ' ' } else { c })
+        .filter(|c| !matches!(*c as u32, 0xFE00..=0xFE0F | 0x200D))
+        .collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 fn gradient(p: &Painter, r: Rect, a: Color32, b: Color32) {
     let mut mesh = Mesh::default();
@@ -163,101 +375,6 @@ pub fn landscape(ui: &Ui, r: Rect) {
     }
     gradient(&p, Rect::from_min_max(at(0., 0.72), r.max), Color32::TRANSPARENT, rgb(17, 21, 35));
     p.rect_filled(Rect::from_min_max(at(0., 0.91), r.max), 0., rgb(17, 21, 35));
-}
-
-/// Single-stroke symbols keep the rail legible with or without labels.
-pub fn navigation(ui: &mut Ui, name: &str, active: bool, compact: bool, unread: usize) -> bool {
-    let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
-    let label = if unread > 0 { format!("{name}, {unread} updates") } else { name.to_string() };
-    hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-    let p = ui.painter();
-    let ink = if active {
-        ACCENT
-    } else if hit.hovered() || hit.has_focus() {
-        Color32::WHITE
-    } else {
-        Color32::from_rgb(183, 189, 202)
-    };
-    if hit.hovered() || hit.has_focus() {
-        p.rect_filled(r, 0., Color32::from_rgb(33, 37, 46));
-    }
-    if active {
-        p.vline(r.left(), r.y_range(), (3., ACCENT));
-    }
-    let center = r.left_center() + vec2(23., 0.);
-    let draw = |points: &[(f32, f32)]| {
-        p.add(Shape::line(points.iter().map(|&(x, y)| center + vec2(x, y)).collect(), (1.65, ink)));
-    };
-    let circle = |x, y, radius| {
-        p.circle_stroke(center + vec2(x, y), radius, (1.65, ink));
-    };
-    match name {
-        "Home" => draw(&[
-            (-9., -1.),
-            (0., -9.),
-            (9., -1.),
-            (7., -1.),
-            (7., 8.),
-            (2., 8.),
-            (2., 2.),
-            (-2., 2.),
-            (-2., 8.),
-            (-7., 8.),
-            (-7., -1.),
-            (-9., -1.),
-        ]),
-        "Search" => {
-            circle(-2., -2., 6.);
-            draw(&[(2., 2.), (8., 8.)]);
-        }
-        "My list" => draw(&[(-6., 9.), (-6., -8.), (6., -8.), (6., 9.), (0., 4.), (-6., 9.)]),
-        "Requests" => {
-            circle(0., 0., 8.);
-            draw(&[(-4., 0.), (4., 0.)]);
-            draw(&[(0., -4.), (0., 4.)]);
-        }
-        "Watch together" => {
-            circle(-3., -4., 3.5);
-            circle(5., -3., 2.6);
-            draw(&[(-9., 7.), (-9., 5.), (-6., 2.), (0., 2.), (3., 5.), (3., 7.)]);
-            draw(&[(5., 2.), (8., 4.), (8., 7.)]);
-        }
-        "Chat" => draw(&[(-8., -7.), (8., -7.), (8., 5.), (0., 5.), (-6., 9.), (-6., 5.), (-8., 5.), (-8., -7.)]),
-        "Trackers" => draw(&[(-9., 1.), (-5., 1.), (-2., -7.), (2., 7.), (5., -1.), (9., -1.)]),
-        "Settings" => {
-            for (y, x) in [(-6., -2.), (0., 4.), (6., -4.)] {
-                draw(&[(-9., y), (x - 2., y)]);
-                circle(x, y, 2.);
-                draw(&[(x + 2., y), (9., y)]);
-            }
-        }
-        "Profile" => {
-            circle(0., -4., 4.);
-            draw(&[(-8., 8.), (-7., 5.), (-4., 3.), (4., 3.), (7., 5.), (8., 8.)]);
-        }
-        _ => {
-            draw(&[(-1., -8.), (-8., -8.), (-8., 8.), (-1., 8.)]);
-            draw(&[(-2., 0.), (9., 0.)]);
-            draw(&[(5., -4.), (9., 0.), (5., 4.)]);
-        }
-    }
-    if !compact {
-        p.text(r.left_center() + vec2(45., 0.), Align2::LEFT_CENTER, name, FontId::proportional(16.), ink);
-    }
-    if unread > 0 {
-        if compact {
-            p.circle_filled(r.right_top() + vec2(-6., 6.), 3.5, ACCENT);
-        } else {
-            p.text(
-                r.right_center() - vec2(10., 0.),
-                Align2::RIGHT_CENTER,
-                unread.to_string(),
-                FontId::monospace(14.),
-                ACCENT,
-            );
-        }
-    }
-    hit.on_hover_text(label).clicked()
 }
 
 /// Typeset missing poster art from the title. No request to an unrelated provider.

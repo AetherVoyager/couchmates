@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, pos2, vec2};
 use image::{ImageDecoder, ImageReader, Limits};
 use tokio::task::JoinHandle;
 
-const SURFACE: Color32 = Color32::from_rgb(16, 19, 26);
+const SURFACE: Color32 = crate::palette::BACKGROUND;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ACTIVE: usize = 4;
@@ -82,13 +82,17 @@ impl Art {
     }
 
     pub fn paint(&mut self, ui: &egui::Ui, rect: Rect, url: &str, hero: bool) {
+        self.paint_rounded(ui, rect, url, hero, 0);
+    }
+    /// Like `paint`, with rounded corners (posters and cards).
+    pub fn paint_rounded(&mut self, ui: &egui::Ui, rect: Rect, url: &str, hero: bool, radius: u8) {
         let ctx = ui.ctx();
         self.collect(ctx);
         if !rect.is_positive() || !ui.is_rect_visible(rect) {
             return;
         }
         let painter = ui.painter();
-        painter.rect_filled(rect, 0, SURFACE);
+        painter.rect_filled(rect, radius, SURFACE);
         if url.is_empty() || url.len() > 8192 {
             return;
         }
@@ -97,11 +101,9 @@ impl Art {
             let (key, entry) = self.cache.remove(i).unwrap();
             match &entry {
                 Entry::Ready(texture) => {
-                    painter.image(
-                        texture.id(),
-                        rect,
-                        crop(texture.aspect_ratio(), rect.aspect_ratio()),
-                        Color32::WHITE,
+                    painter.add(
+                        egui::epaint::RectShape::filled(rect, radius, Color32::WHITE)
+                            .with_texture(texture.id(), crop(texture.aspect_ratio(), rect.aspect_ratio())),
                     );
                     if hero {
                         shade(painter, rect);

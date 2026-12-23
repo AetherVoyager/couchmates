@@ -11,7 +11,7 @@ mod icons;
 use icons::Icon;
 mod settings;
 
-const GOLD: Color32 = Color32::from_rgb(255, 190, 100);
+const GOLD: Color32 = crate::palette::ACCENT;
 const WHITE: Color32 = Color32::WHITE;
 const INK: Color32 = Color32::from_rgb(15, 18, 24);
 
