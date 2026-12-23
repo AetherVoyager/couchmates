@@ -45,6 +45,20 @@ pub fn shutdown_graphics() {
     DISPLAY.set(None);
 }
 
+/// True for a software OpenGL driver: a PC without a GPU driver, a VM or a
+/// remote desktop session. These break mpv's full shader pipeline (Mesa
+/// llvmpipe shows black frames, or green ones after a resize, in the mpv
+/// player itself too), so the player uses mpv's simple pipeline instead.
+pub(super) fn software_driver() -> bool {
+    DISPLAY.with_borrow(|display| {
+        display.as_ref().is_some_and(|d| {
+            // SAFETY: a read-only query on the UI thread's current context.
+            let renderer = unsafe { d.gl.get_parameter_string(glow::RENDERER) }.to_ascii_lowercase();
+            ["llvmpipe", "softpipe", "swrast", "gdi generic", "basic render"].iter().any(|s| renderer.contains(s))
+        })
+    })
+}
+
 #[repr(C)]
 struct Init {
     lookup: unsafe extern "C" fn(Handle, *const c_char) -> Handle,

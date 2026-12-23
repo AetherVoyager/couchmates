@@ -335,6 +335,7 @@ impl Player {
             (c"tls-verify", c"yes"),
             (c"ytdl", c"no"),
             (c"title", c"Couchmates"),
+            (c"gpu-dumb-mode", if player.target.is_some() && graphics::software_driver() { c"yes" } else { c"auto" }),
         ] {
             // SAFETY: static strings and a live uninitialized handle.
             if unsafe { (api.option)(raw, key.as_ptr(), value.as_ptr()) } < 0 {
