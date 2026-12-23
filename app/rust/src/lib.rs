@@ -11,4 +11,5 @@ pub mod room;
 pub mod storage;
 pub mod subtitles;
 pub mod transport;
+pub mod updater;
 pub mod voice;

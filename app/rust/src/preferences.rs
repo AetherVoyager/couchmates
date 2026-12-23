@@ -7,7 +7,8 @@ mod flutter;
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(default)]
 pub struct Preferences {
-    pub check_updates: bool,
+    /// Download new versions and install them when the app closes.
+    pub auto_update: bool,
     pub smooth_motion: bool,
     pub autoplay: bool,
     pub resume: bool,
@@ -24,7 +25,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            check_updates: false,
+            auto_update: true,
             smooth_motion: false,
             autoplay: true,
             resume: true,

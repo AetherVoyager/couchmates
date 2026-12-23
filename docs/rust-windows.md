@@ -13,8 +13,20 @@ Download the artifact from the relevant **Rust Windows preview** run and extract
 ## Account and playback
 
 - For HTTPS Hubs, **Stay signed in on this PC** saves one session for this Windows user. Sign out before uninstalling on a shared PC.
-- Under Settings, **Import from Couchmates for Windows** copies compatible preferences into the current account. **Check now** looks for a Windows x64 Rust installer in the latest stable GitHub release. Automatic checks at sign-in are optional. The download button opens the official asset in the browser. It never starts an installer or offers the Flutter build.
+- Under Settings, **Import from Couchmates for Windows** copies compatible preferences into the current account. The installed app keeps itself up to date (see [Updates and releases](#updates-and-releases)); turn that off, or press **Check now**, under Settings. The portable build only links to new versions.
 - While the player has focus, the Windows media keys control play/pause, stop, restart and next episode. Automatic advance stays off in watch parties. Open the gear for audio output and motion controls. Under **More**, enable playback stats to check the renderer and actual decoder.
+
+## Updates and releases
+
+To release, set `version` in `app/rust/Cargo.toml` to the new `X.Y.Z`, run `cargo check -p couchmates-desktop` so `Cargo.lock` follows, and push that as a commit of its own to `rust-port` or `main`. The [workflow](../.github/workflows/rust-windows.yml) tests, builds, tries the update on a real installation and publishes `rust-vX.Y.Z`. GitHub refuses to publish a commit that also edits a workflow. Versions with a suffix, such as `0.9.1-dev`, never release.
+
+Rust releases stay marked as pre-releases. The Hub and the Flutter app follow GitHub's *latest release*, which skips pre-releases, so they never offer the Rust installer.
+
+The logic is in [`updater.rs`](../app/rust/src/updater.rs) and draws nothing; [`updates.rs`](../app/rust/src/updates.rs) is the small interface on top:
+
+- `keep_current(wake)` checks after sign-in and every six hours, and downloads what it finds to `%LOCALAPPDATA%\Couchmates\updates`. `check(wake)` does it once. `status()` returns what to show.
+- The download must match the size and SHA-256 that GitHub reports for the asset. The installers aren't code-signed.
+- `install(reopen)` runs as the app closes, so playback is never interrupted. The installer waits for the app to exit, replaces it silently and opens it again after **Restart to update**.
 
 ## Build locally on Windows
 
@@ -38,7 +50,7 @@ The explicit target and static MSVC runtime match [LiveKit’s Windows configura
 
 ## CI and checks
 
-The [preview workflow](../.github/workflows/rust-windows.yml) is manual only. Open **Actions → Rust Windows preview → Run workflow**, select the branch and choose whether to compile the optional LiveKit feature. The workflow retains artifacts for seven days. It creates no tags or releases.
+To build without releasing, open **Actions → Rust Windows preview → Run workflow**, select the branch and choose whether to compile the optional LiveKit feature. The workflow retains artifacts for seven days. A run started by hand creates no tags or releases.
 
 The Rust packager verifies the SHA-256 of the [official mpv 0.42.0 Windows x64 GPL archive](https://github.com/mpv-player/mpv/releases/tag/v0.42.0), includes the supplied license and checks API 2.6 and the player entry points before testing the portable archive. This DLL has no direct Vulkan loader import. The Flutter build retains its own dependencies. CI checks the archive digests, plays a loopback video with the packaged DLL, installs the preview silently, compares installed files with the portable archive, checks the installed DLL and tests uninstallation.
 

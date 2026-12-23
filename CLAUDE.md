@@ -85,6 +85,9 @@ see the docstring of `seed_local.py`). Restarting `fake_servers.py` forgets its 
    `couchmates-windows-setup.exe` and a portable `.7z`, so bump the version only when a release is asked for. No
    hand-made tag is needed (the cloud can't push tags anyway); pushing one still works. Apps update through the
    Hub, which needs the GitHub token in Hub Settings.
+   The Rust app releases on its own: a plain `X.Y.Z` in `app/rust/Cargo.toml`, pushed as its own commit, publishes
+   `rust-vX.Y.Z` as a pre-release. Never mark one as the latest release: the Flutter app updates from that. See
+   `docs/rust-windows.md`.
 3. Hub changes deploy separately: from `hub/`, `npx wrangler d1 migrations apply couchmates-hub --remote` when there's
    a new migration, then `npx wrangler deploy`. Check `/api/health` afterwards.
 

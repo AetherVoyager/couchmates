@@ -26,7 +26,7 @@ My list, Continue watching, request status and preferences are local to each Hub
 | Social | Request alerts, upcoming episodes, live chat, presence, public relay discovery, watch party drift correction and reconnect, optional direct WebRTC and LiveKit voice, muting and ducking | Per-person gain, real microphone and multi-device verification |
 | Integration | Per-account preferences, Windows Flutter import, Trakt and Simkl scrobbling, [Windows preview packaging](rust-windows.md), opt-in stable Rust installer checks on Windows x64 | Test the release download path when a Rust release exists, installation UX, long-session resource checks |
 
-**Resume here.** Finish outstanding feature and device tests before replacing the Flutter release path. Keep port commits on rust-port. The optional LiveKit client needs a native WebRTC build. The default build leaves voice disabled. The preview workflow has no release step.
+**Resume here.** Finish outstanding feature and device tests before replacing the Flutter release path. Keep port commits on rust-port. The optional LiveKit client needs a native WebRTC build. The default build leaves voice disabled. Changing the version releases a [self-updating preview](rust-windows.md#updates-and-releases).
 
 ## Native smoke test
 

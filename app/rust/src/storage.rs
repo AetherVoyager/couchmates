@@ -46,6 +46,11 @@ fn directory() -> Result<PathBuf, String> {
         .ok_or_else(|| "Could not locate the account data folder.".into())
 }
 
+/// Where a downloaded update waits. Shared by every account on this PC.
+pub(crate) fn updates_directory() -> Result<PathBuf, String> {
+    Ok(directory()?.with_file_name("updates"))
+}
+
 type Opened = (Store, Vec<Item>, History<Item>);
 impl Store {
     pub fn alerts_path(&self) -> PathBuf {

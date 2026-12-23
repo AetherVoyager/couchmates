@@ -1,6 +1,6 @@
 [package]
 name = "couchmates-desktop"
-version = "0.8.4-dev"
+version = "0.9.0-dev"
 edition.workspace = true
 license.workspace = true
 
@@ -15,6 +15,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["links","ac
 image = { version = "0.25", default-features = false, features = ["jpeg","png","webp"] }
 libloading = "0.9"
 sha2.workspace = true
+semver = "1"
 livekit = { version = "0.14.0", features = ["rustls-tls-webpki-roots"], optional = true }
 tokio-tungstenite = {version = "0.30", features=["rustls-tls-webpki-roots"]}
 futures-util = {workspace=true,features=["sink"]}
@@ -25,13 +26,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 keyring-core = "1.1"
 windows-native-keyring-store = "1.1"
 winit = { version = "0.30.13", default-features = false }
-windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging","Win32_Foundation"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging","Win32_Foundation","Win32_Security","Win32_System_Threading"] }
 
 [target.'cfg(all(target_os="linux",target_env="gnu"))'.dependencies]
 libc = "0.2"
-
-[target.'cfg(all(windows,target_arch="x86_64"))'.dependencies]
-semver = "1"
-
-[dev-dependencies]
-semver = "1"

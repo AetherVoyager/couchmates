@@ -1,6 +1,16 @@
 name: Rust Windows preview
 
+# Builds and checks the Rust app for Windows. When the version in
+# app/rust/Cargo.toml changes to a plain X.Y.Z without a rust-vX.Y.Z tag, it
+# also publishes that release, which installed copies then update to. Started by
+# hand, it only builds.
+#
+# Rust releases are pre-releases on purpose: the Hub and the Flutter app read
+# GitHub's "latest release", which skips them.
 on:
+  push:
+    branches: [main, rust-port]
+    paths: [app/rust/Cargo.toml]
   workflow_dispatch:
     inputs:
       livekit:
@@ -12,7 +22,30 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: v
+        run: |
+          version=$(sed -nE 's/^version = "([^"]+)"$/\1/p' app/rust/Cargo.toml | head -1)
+          release=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            tags=$(git ls-remote --tags origin "refs/tags/rust-v$version")
+            [[ -n "$tags" ]] || release=true
+          fi
+          echo "version=$version release=$release"
+          { echo "version=$version"; echo "release=$release"; } >> "$GITHUB_OUTPUT"
+
   preview:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.release == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -63,7 +96,7 @@ jobs:
           $available = & ./portable/playback-test.exe --ignored --exact $case --list
           if ($LASTEXITCODE -or $available -notcontains "${case}: test") { throw "No matching native player test" }
           & ./portable/playback-test.exe --ignored --exact $case
-          Remove-Item portable/playback-test.exe
+          Move-Item portable/playback-test.exe update-test.exe
           if ($LASTEXITCODE) { throw "Bundled mpv playback test failed" }
           $dir = Join-Path $PWD "installed"
           $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
@@ -77,6 +110,28 @@ jobs:
           }
           python ../../app/rust/windows/package.py --verify "$dir"
           if ($LASTEXITCODE) { throw "Installed player validation failed" }
+
+          # Update the installed copy the way the app does. The test holds the
+          # app's running mark, and fails if the installer doesn't wait for it.
+          Copy-Item update-test.exe "$dir/update-test.exe"
+          Remove-Item "$dir/LICENSE"
+          $env:COUCHMATES_TEST_SETUP = (Resolve-Path couchmates-rust-windows-setup.exe).Path
+          $case = 'updater::tests::installs_a_real_update'
+          $available = & "$dir/update-test.exe" --ignored --exact $case --list
+          if ($LASTEXITCODE -or $available -notcontains "${case}: test") { throw "No matching update test" }
+          & "$dir/update-test.exe" --ignored --exact $case
+          if ($LASTEXITCODE) { throw "Update test failed" }
+          for ($i = 0; $i -lt 120 -and (Get-Process couchmates-99*); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path "$dir/LICENSE")) { throw "The update didn't install" }
+          if (Get-Process couchmates-desktop -ErrorAction SilentlyContinue) { throw "A quiet update opened the app" }
+          Remove-Item "$dir/update-test.exe"
+          $reopen = Start-Process .\couchmates-rust-windows-setup.exe -ArgumentList "$flags /REOPEN=1 /LOG=`"$PWD\reopen.log`"" -Wait:$false -PassThru
+          if (-not $reopen.WaitForExit(120000)) { throw "Setup with /REOPEN=1 didn't finish" }
+          Get-Process couchmates-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru | Wait-Process
+          if (-not (Select-String -Path reopen.log -Pattern '-- Run entry --' -SimpleMatch)) {
+            throw "Setup with /REOPEN=1 didn't open the app"
+          }
+
           $uninstall = Start-Process "$dir\unins000.exe" -ArgumentList $flags -Wait -PassThru
           if ($uninstall.ExitCode -or (Test-Path "$dir\couchmates-desktop.exe")) { throw "Uninstall failed" }
       - uses: actions/upload-artifact@v7
@@ -88,3 +143,32 @@ jobs:
             target/windows-preview/couchmates-rust-windows-x64-portable.7z
             target/windows-preview/couchmates-rust-windows-setup.exe
             target/windows-preview/SHA256SUMS.txt
+
+  # GitHub refuses this job's token for a commit that itself edits a workflow,
+  # so bump the version in a commit of its own.
+  release:
+    name: Publish release
+    needs: [version, preview]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: couchmates-rust-windows-x64
+      - run: tr -d '\r' < SHA256SUMS.txt | sha256sum --check --strict
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: rust-v${{ needs.version.outputs.version }}
+          name: Couchmates Rust Preview ${{ needs.version.outputs.version }}
+          body: |
+            Preview of the new Couchmates app for Windows. It installs beside the stable app and keeps itself up to date.
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            couchmates-rust-windows-setup.exe
+            couchmates-rust-windows-x64-portable.7z
+            SHA256SUMS.txt

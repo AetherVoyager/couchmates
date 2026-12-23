@@ -1,3 +1,6 @@
+// A release build opens no console window beside the app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use couchmates_core::api::{AppConfig, MediaRequestCreate, NowWatching, PresenceUpdate, ScrobbleRequest};
 use couchmates_desktop::{
     art::Art,
@@ -26,6 +29,7 @@ const BAR: f32 = 64.;
 const MARGIN: f32 = 40.;
 
 fn main() -> eframe::Result {
+    couchmates_desktop::updater::mark_running();
     let runtime = tokio::runtime::Runtime::new().expect("start desktop workers");
     let _guard = runtime.enter();
     let options = eframe::NativeOptions {
@@ -214,7 +218,7 @@ impl Desktop {
                     Err(e) => self.notice = Some(e),
                 }
                 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-                if self.preferences.check_updates {
+                if self.preferences.auto_update {
                     self.updates.start(ctx);
                 }
                 self.session = Some((hub, config));
@@ -401,7 +405,13 @@ impl Desktop {
                 let _ = hub.logout().await;
             });
         }
-        *self = Self { address: self.address.clone(), ..Default::default() };
+        *self = Self {
+            address: self.address.clone(),
+            // An update already downloading or waiting outlives the account.
+            #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+            updates: std::mem::take(&mut self.updates),
+            ..Default::default()
+        };
         #[cfg(windows)]
         if let Err(error) = Hub::forget() {
             self.error = Some(error);
@@ -1506,6 +1516,8 @@ impl eframe::App for Desktop {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.stop();
         couchmates_desktop::player::shutdown_graphics();
+        #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+        self.updates.close(self.preferences.auto_update);
     }
 }
 impl Desktop {
@@ -1558,7 +1570,7 @@ impl Desktop {
                         "Settings" => {
                             let changed = self.preferences.show(ui);
                             #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-                            let changed = self.updates.settings(ui, &mut self.preferences.check_updates) || changed;
+                            let changed = self.updates.settings(ui, &mut self.preferences.auto_update) || changed;
                             if changed {
                                 self.persist();
                             }
