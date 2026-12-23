@@ -1126,15 +1126,6 @@ impl Desktop {
             Some(media_keys::Action::Previous) => p.player.seek_to(0.),
             _ => {}
         }
-        let stop = transport::show(
-            ui,
-            &mut p.player,
-            &mut p.overlay,
-            &mut self.preferences.autoplay,
-            &p.video.title,
-            &self.session.as_ref().unwrap().0,
-            request,
-        );
         let next = self
             .details
             .as_ref()
@@ -1145,7 +1136,17 @@ impl Desktop {
                     .find(|pair| pair[0].id == p.video.id && pair[1].season != Some(0))
                     .map(|pair| pair[1].clone())
             });
-        let manual_next = ui.input(|i| i.key_pressed(egui::Key::N)) && ui.ctx().memory(|m| m.focused().is_none());
+        p.overlay.next = next.is_some();
+        let stop = transport::show(
+            ui,
+            &mut p.player,
+            &mut p.overlay,
+            &mut self.preferences.autoplay,
+            &p.video.title,
+            &self.session.as_ref().unwrap().0,
+            request,
+        );
+        let manual_next = p.overlay.take_next();
         #[cfg(windows)]
         let manual_next = manual_next || key == Some(media_keys::Action::Next);
         if let Some(video) = next
@@ -1536,6 +1537,11 @@ impl Desktop {
         if self.playing.is_some() {
             self.playback(ui);
             return;
+        }
+        // Full screen belongs to the player. It stays on while the next
+        // episode is opening, and ends once nothing is about to play.
+        if self.task.is_none() && ui.input(|i| i.viewport().fullscreen == Some(true)) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
         if ui.input(|i| {
             i.key_pressed(egui::Key::Escape)

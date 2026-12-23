@@ -6,10 +6,12 @@ pub(super) enum Icon {
     Play,
     Pause,
     Skip(bool),
+    Next,
+    /// One page back in a menu.
+    Previous,
     Speaker(bool),
     Audio,
     Subtitles,
-    Chapters,
     Settings,
     Fullscreen(bool),
     Close,
@@ -22,28 +24,39 @@ impl Icon {
             Self::Pause => "Pause (Space)",
             Self::Skip(true) => "Forward 10 seconds",
             Self::Skip(false) => "Back 10 seconds",
+            Self::Next => "Next episode (N)",
+            Self::Previous => "Back",
             Self::Speaker(true) => "Unmute (M)",
             Self::Speaker(false) => "Mute (M)",
-            Self::Audio => "Audio tracks",
-            Self::Subtitles => "Subtitles",
-            Self::Chapters => "Chapters",
-            Self::Settings => "Playback settings",
-            Self::Fullscreen(true) => "Exit full screen (F)",
-            Self::Fullscreen(false) => "Full screen (F)",
+            Self::Audio => "Audio language",
+            Self::Subtitles => "Subtitles (C)",
+            Self::Settings => "Settings",
+            Self::Fullscreen(true) => "Exit full screen (F or double-click)",
+            Self::Fullscreen(false) => "Full screen (F or double-click)",
             Self::Close => "Close (Esc)",
         }
     }
 
     pub(super) fn button(self, ui: &mut Ui, active: bool, focus: &mut bool) -> bool {
-        let (r, response) = ui.allocate_exact_size(vec2(38., 38.), Sense::click());
+        self.labeled(ui, None, active, focus)
+    }
+
+    /// The icon with its name beside it, when there is room for one.
+    pub(super) fn labeled(self, ui: &mut Ui, name: Option<&str>, active: bool, focus: &mut bool) -> bool {
+        let name = name.map(|n| ui.painter().layout_no_wrap(n.into(), FontId::proportional(15.), Color32::PLACEHOLDER));
+        let extra = name.as_ref().map_or(0., |g| g.size().x + 8.);
+        let (r, response) = ui.allocate_exact_size(vec2(42. + extra, 42.), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), self.label()));
         *focus |= response.has_focus();
         let p = ui.painter();
-        let c = r.center();
+        let c = r.left_center() + vec2(21., 0.);
         let hot = response.hovered() || response.has_focus();
         let color = if hot || active { GOLD } else { WHITE };
         if hot {
-            p.rect_filled(r, 0, Color32::from_white_alpha(26));
+            p.rect_filled(r, palette::RADIUS, Color32::from_white_alpha(26));
+        }
+        if let Some(galley) = name {
+            p.galley(pos2(c.x + 19., c.y - galley.size().y / 2.), galley, color);
         }
         let stroke = Stroke::new(1.9, color);
         let at = |x, y| c + vec2(x, y);
@@ -112,11 +125,13 @@ impl Icon {
                 line(-8., 4., 2., 4.);
                 line(4., 4., 8., 4.);
             }
-            Self::Chapters => {
-                for y in [-6., 0., 6.] {
-                    line(-10., y, -7., y);
-                    line(-4., y, 10., y);
-                }
+            Self::Previous => {
+                line(3., -7., -4., 0.);
+                line(-4., 0., 3., 7.);
+            }
+            Self::Next => {
+                p.add(Shape::convex_polygon(vec![at(-9., -9.), at(5., 0.), at(-9., 9.)], color, Stroke::NONE));
+                p.rect_filled(rect(6., -9., 3., 18.), 0, color);
             }
             Self::Settings => {
                 p.circle_stroke(c, 7.8, stroke);

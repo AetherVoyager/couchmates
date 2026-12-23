@@ -1,6 +1,6 @@
 //! The player owns the entire content area for the duration of a video.
 //! The seek bar previews locally until the gesture is committed.
-use crate::{hub::Hub, player::Player};
+use crate::{hub::Hub, palette, player::Player};
 use couchmates_core::api::SubtitleSearchRequest;
 use eframe::egui::{
     self, Align2, Button, Color32, ColorImage, FontId, Key, Mesh, Rect, RichText, Sense, Slider, TextureHandle,
@@ -9,37 +9,54 @@ use eframe::egui::{
 use std::time::{Duration, Instant};
 mod icons;
 use icons::Icon;
-mod settings;
+pub(crate) mod menus;
+use menus::Menu;
 
 const GOLD: Color32 = crate::palette::ACCENT;
 const WHITE: Color32 = Color32::WHITE;
-const INK: Color32 = Color32::from_rgb(15, 18, 24);
+const INK: Color32 = palette::CARD;
+/// How long a click waits to see whether it is the first half of a double-click.
+const DOUBLE_CLICK: f64 = 0.3;
 
 #[derive(Default)]
 pub struct Overlay {
     timer: Option<Instant>,
     stats: bool,
-    tab: settings::Tab,
     texture: Option<TextureHandle>,
     last_input: Option<f64>,
     menu: Option<Menu>,
     preview: Option<f64>,
     dragging: bool,
     focused: bool,
+    /// When a single click on the picture should pause or play.
+    click: Option<f64>,
+    /// A short confirmation at the top of the picture, and when it appeared.
+    note: Option<(String, Instant)>,
+    /// The subtitle to bring back when C turns subtitles on again.
+    last_sub: Option<i64>,
+    subtitle_loading: bool,
+    /// How far the viewer moved subtitles up, in percent of the height.
+    sub_raise: f64,
+    /// The subtitle position last given to mpv.
+    sub_place: Option<f64>,
+    /// Whether another episode follows. Set by the caller.
+    pub next: bool,
+    play_next: bool,
 }
 
 impl Overlay {
     pub fn timer_active(&self) -> bool {
         self.timer.is_some()
     }
-}
 
-#[derive(Clone, Copy, PartialEq)]
-enum Menu {
-    Audio,
-    Subtitles,
-    Playback,
-    Chapters,
+    /// True once after the viewer asked for the next episode.
+    pub fn take_next(&mut self) -> bool {
+        std::mem::take(&mut self.play_next)
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        self.note = Some((text.into(), Instant::now()));
+    }
 }
 
 fn clock(value: f64) -> String {
@@ -105,6 +122,31 @@ fn fullscreen(ui: &Ui) {
     ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!current_fullscreen(ui)));
 }
 
+fn change_volume(p: &mut Player, state: &mut Overlay, by: f64) {
+    let volume = (p.volume() + by).clamp(0., 100.);
+    if by > 0. && p.controls.muted {
+        p.toggle_mute();
+    }
+    p.set_volume(volume);
+    state.say(format!("Volume {volume:.0}%"));
+}
+
+fn toggle_subtitles(p: &mut Player, state: &mut Overlay) {
+    let choices = menus::tracks(&p.controls.tracks, "sub");
+    if let Some((id, ..)) = choices.iter().find(|t| t.2) {
+        state.last_sub = Some(*id);
+        p.set(c"sid", "no");
+        state.say("Subtitles off");
+    } else if let Some((id, name, _)) = choices.iter().find(|t| Some(t.0) == state.last_sub).or_else(|| choices.first())
+    {
+        p.set(c"sid", id);
+        state.say(format!("Subtitles: {name}"));
+    } else {
+        // Nothing in the file, so offer the online search.
+        state.menu = Some(Menu::Subtitles);
+    }
+}
+
 fn shortcuts(ui: &Ui, p: &mut Player, state: &mut Overlay) -> bool {
     let key = |k| ui.input(|i| i.key_pressed(k));
     if key(Key::Escape) {
@@ -119,7 +161,7 @@ fn shortcuts(ui: &Ui, p: &mut Player, state: &mut Overlay) -> bool {
         }
         return false;
     }
-    if state.menu.is_some() || state.focused || ui.ctx().memory(|m| m.focused().is_some()) {
+    if ui.ctx().memory(|m| m.focused().is_some()) {
         return false;
     }
     if key(Key::Space) {
@@ -132,15 +174,21 @@ fn shortcuts(ui: &Ui, p: &mut Player, state: &mut Overlay) -> bool {
         p.seek_relative(10);
     }
     if key(Key::ArrowUp) {
-        p.set_volume(p.volume() + 5.);
+        change_volume(p, state, 5.);
     }
     if key(Key::ArrowDown) {
-        p.set_volume(p.volume() - 5.);
+        change_volume(p, state, -5.);
     }
     if key(Key::M) {
         p.toggle_mute();
     }
-    if key(Key::F) {
+    if key(Key::C) {
+        toggle_subtitles(p, state);
+    }
+    if key(Key::N) && state.next {
+        state.play_next = true;
+    }
+    if key(Key::F) || key(Key::F11) {
         fullscreen(ui);
     }
     false
@@ -203,100 +251,22 @@ fn seek_bar(ui: &mut Ui, p: &mut Player, state: &mut Overlay, bar: Rect, positio
         let galley = ui.painter().layout_no_wrap(text, FontId::proportional(14.), WHITE);
         let left = (x(t) - galley.size().x / 2.).clamp(bar.left(), (bar.right() - galley.size().x).max(bar.left()));
         let label = Rect::from_min_size(pos2(left, y - 46.), galley.size());
-        ui.painter().rect_filled(label.expand(6.), 0, INK);
+        ui.painter().rect_filled(label.expand(6.), palette::RADIUS, INK);
         ui.painter().galley(label.min, galley, WHITE);
     }
 }
 
-fn action(ui: &mut Ui, label: &str, selected: bool, focus: &mut bool) -> bool {
-    let text = RichText::new(label).size(15.).color(if selected { GOLD } else { WHITE });
-    let response = ui.add(Button::new(text).corner_radius(0).frame_when_inactive(false).min_size(vec2(32., 34.)));
-    *focus |= response.has_focus();
-    response.clicked()
-}
-
-fn menu(
-    ui: &mut Ui,
-    p: &mut Player,
-    state: &mut Overlay,
-    area: Rect,
-    hub: &Hub,
-    request: &SubtitleSearchRequest,
-    autoplay: &mut bool,
-) {
-    let Some(which) = state.menu else { return };
-    let top = if which == Menu::Playback { (area.bottom() - 510.).max(area.top() + 60.) } else { area.top() + 60. };
-    let bounds = Rect::from_min_max(
-        pos2((area.right() - 396.).max(area.left()), top),
-        pos2(area.right() - 16., area.bottom() - 104.),
-    );
-    ui.painter().rect_filled(bounds, 0, INK);
-    ui.painter().line_segment([bounds.left_top(), bounds.right_top()], (2., GOLD));
-    let mut panel = ui.new_child(UiBuilder::new().max_rect(bounds.shrink(14.)).id_salt("settings"));
-    panel.set_clip_rect(bounds);
-    panel.interact(bounds, panel.scope_id().with("sheet"), Sense::click());
-    panel.spacing_mut().item_spacing = vec2(6., 7.);
-    panel.spacing_mut().button_padding = vec2(6., 4.);
-    let title = match which {
-        Menu::Audio => "Audio",
-        Menu::Subtitles => "Subtitles",
-        Menu::Playback => "Playback",
-        Menu::Chapters => "Chapters",
-    };
-    panel.horizontal(|ui| {
-        ui.heading(title);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if Icon::Close.button(ui, false, &mut state.focused) {
-                state.menu = None;
-            }
-        });
-    });
-    if which == Menu::Playback {
-        settings::tabs(&mut panel, state);
+/// A dark pill that briefly confirms what a key or menu just did.
+fn note(ui: &Ui, state: &mut Overlay, area: Rect) {
+    let Some((text, since)) = &state.note else { return };
+    if since.elapsed() > Duration::from_millis(1600) {
+        state.note = None;
+        return;
     }
-    panel.separator();
-    egui::ScrollArea::vertical().id_salt((title, state.tab)).show(&mut panel, |ui| {
-        // Keep the floating scrollbar clear of the right-aligned values.
-        ui.set_width(ui.available_width() - 10.);
-        match which {
-            Menu::Audio | Menu::Subtitles => {
-                let sub = which == Menu::Subtitles;
-                if sub {
-                    p.subtitles.panel(ui, hub, request);
-                    ui.separator();
-                    ui.strong("Tracks");
-                }
-                let kind = if sub { "sub" } else { "audio" };
-                let property = if sub { c"sid" } else { c"aid" };
-                let choices: Vec<_> = p.controls.tracks.iter().filter(|t| t.kind == kind).cloned().collect();
-                if sub && action(ui, "Off", !choices.iter().any(|t| t.selected), &mut state.focused) {
-                    p.set(property, "no");
-                }
-                if choices.is_empty() {
-                    ui.label("No tracks available");
-                }
-                for track in choices {
-                    let name = format!("{}   {}   {}", track.id, track.lang.to_uppercase(), track.title);
-                    let name = if track.selected { format!("On    {name}") } else { name };
-                    if action(ui, &name, track.selected, &mut state.focused) {
-                        p.set(property, track.id);
-                    }
-                }
-                ui.separator();
-                settings::sync(ui, p, sub);
-            }
-            Menu::Playback => settings::panel(ui, p, state, autoplay),
-            Menu::Chapters => {
-                for (i, ch) in p.controls.chapters.clone().iter().enumerate() {
-                    let label = if ch.title.is_empty() { format!("Chapter {}", i + 1) } else { ch.title.clone() };
-                    if action(ui, &format!("{}    {label}", clock(ch.time)), false, &mut state.focused) {
-                        p.seek_to(ch.time);
-                        state.menu = None;
-                    }
-                }
-            }
-        }
-    });
+    let galley = ui.painter().layout(text.clone(), FontId::proportional(17.), WHITE, area.width() * 0.7);
+    let r = Rect::from_center_size(pos2(area.center().x, area.top() + 88.), galley.size());
+    ui.painter().rect_filled(r.expand2(vec2(16., 9.)), palette::RADIUS, Color32::from_black_alpha(205));
+    ui.painter().galley(r.min, galley, WHITE);
 }
 
 pub fn show(
@@ -309,24 +279,44 @@ pub fn show(
     request: SubtitleSearchRequest,
 ) -> bool {
     let drop = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-    if drop.is_some() {
-        state.menu = Some(Menu::Subtitles);
-    }
     p.process_subtitles(drop.as_deref());
+    if drop.is_some() || (state.subtitle_loading && !p.subtitles.loading) {
+        state.say(p.subtitles.message.clone());
+        if p.subtitles.loaded && state.menu == Some(Menu::FindSubtitles) {
+            state.menu = None;
+        }
+    }
+    state.subtitle_loading = p.subtitles.loading;
     let area = ui.available_rect_before_wrap();
     let now = ui.input(|i| i.time);
     if ui.input(|i| !i.events.is_empty()) || state.last_input.is_none() {
         state.last_input = Some(now);
+    }
+    // A button that was clicked keeps no keyboard focus: the shortcuts would
+    // stop working and the controls would never hide.
+    if ui.input(|i| i.pointer.any_released()) && !ui.ctx().text_edit_focused() {
+        ui.ctx().memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
     }
     let mut stop = p.finished() || state.timer.is_some_and(|end| Instant::now() >= end) || shortcuts(ui, p, state);
     let position = p.position().unwrap_or_default();
     let duration = p.duration().unwrap_or_default();
     picture(ui, p, state, area);
     if state.stats {
-        settings::stats(ui, p, area);
+        menus::stats(ui, p, area);
     }
     let surface = ui.allocate_rect(area, Sense::click());
-    if surface.clicked() && state.menu.take().is_none() {
+    if surface.double_clicked() {
+        state.click = None;
+        fullscreen(ui);
+    } else if surface.clicked() && state.menu.take().is_none() {
+        state.click = Some(now);
+    }
+    if state.click.is_some_and(|at| now - at > DOUBLE_CLICK) {
+        state.click = None;
         p.toggle_pause();
     }
     let visible = now - state.last_input.unwrap_or(now) < 3.
@@ -335,7 +325,16 @@ pub fn show(
         || p.paused()
         || state.focused;
     ui.ctx().request_repaint_after(Duration::from_millis(if p.paused() { 100 } else { 12 }));
-    if visible {
+    // Subtitles move up while the controls are showing, instead of behind them.
+    let controls = if visible { 88. / f64::from(area.height().max(1.)) * 100. } else { 0. };
+    let place = (100. - state.sub_raise - controls).max(0.).round();
+    if state.sub_place != Some(place) {
+        state.sub_place = Some(place);
+        p.set(c"sub-pos", place);
+    }
+    if !visible {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+    } else {
         state.focused = false;
         let x = area.left() + 18.;
         let right = area.right() - 18.;
@@ -373,6 +372,7 @@ pub fn show(
         let mut row = ui
             .new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(x, bottom - 56.), pos2(right, bottom - 8.))));
         let compact = area.width() < 735.;
+        let words = area.width() >= 960.;
         row.spacing_mut().item_spacing.x = if compact { 2. } else { 4. };
         row.spacing_mut().button_padding = vec2(if compact { 3. } else { 6. }, 5.);
         row.horizontal_centered(|ui| {
@@ -385,48 +385,54 @@ pub fn show(
                     p.seek_relative(if forward { 10 } else { -10 });
                 }
             }
+            if state.next && Icon::Next.button(ui, false, &mut state.focused) {
+                state.play_next = true;
+            }
+            if Icon::Speaker(p.controls.muted).button(ui, false, &mut state.focused) {
+                p.toggle_mute();
+            }
+            if !compact {
+                ui.spacing_mut().slider_width = 82.;
+                let mut volume = p.volume();
+                let vol = ui.add(Slider::new(&mut volume, 0.0..=100.).show_value(false).trailing_fill(true));
+                state.focused |= vol.has_focus();
+                if vol.changed() {
+                    if p.controls.muted {
+                        p.toggle_mute();
+                    }
+                    p.set_volume(volume);
+                }
+                vol.on_hover_text(format!("Volume  {volume:.0}%"));
+            }
             ui.label(
                 RichText::new(format!("{}  /  {}", clock(state.preview.unwrap_or(position)), clock(duration)))
                     .color(WHITE),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if Icon::Fullscreen(current_fullscreen(ui)).button(ui, false, &mut state.focused) {
+                let full = current_fullscreen(ui);
+                if Icon::Fullscreen(full).labeled(
+                    ui,
+                    words.then_some(if full { "Exit full screen" } else { "Full screen" }),
+                    false,
+                    &mut state.focused,
+                ) {
                     fullscreen(ui);
                 }
-                for (icon, which) in [
-                    (Icon::Settings, Menu::Playback),
-                    (Icon::Subtitles, Menu::Subtitles),
-                    (Icon::Audio, Menu::Audio),
-                    (Icon::Chapters, Menu::Chapters),
+                for (icon, name, which) in [
+                    (Icon::Settings, "Settings", Menu::Settings),
+                    (Icon::Audio, "Audio", Menu::Audio),
+                    (Icon::Subtitles, "Subtitles", Menu::Subtitles),
                 ] {
-                    if which == Menu::Chapters && p.controls.chapters.is_empty() {
-                        continue;
-                    }
-                    let open = state.menu == Some(which);
-                    if icon.button(ui, open || (which == Menu::Playback && state.timer_active()), &mut state.focused) {
+                    let open = state.menu.map(Menu::root) == Some(which);
+                    if icon.labeled(ui, words.then_some(name), open, &mut state.focused) {
                         state.menu = (!open).then_some(which);
                     }
                 }
-                if !compact {
-                    ui.spacing_mut().slider_width = 82.;
-                    let mut volume = p.volume();
-                    let vol = ui.add(Slider::new(&mut volume, 0.0..=100.).show_value(false).trailing_fill(true));
-                    state.focused |= vol.has_focus();
-                    if vol.changed() {
-                        p.set_volume(volume);
-                    }
-                    vol.on_hover_text(format!("Volume  {volume:.0}%"));
-                }
-                if Icon::Speaker(p.controls.muted).button(ui, p.controls.muted, &mut state.focused) {
-                    p.toggle_mute();
-                }
             });
         });
-        menu(ui, p, state, area, hub, &request, autoplay);
+        menus::show(ui, p, state, area, hub, &request, autoplay);
     }
-    if stop && current_fullscreen(ui) {
-        fullscreen(ui);
-    }
+    note(ui, state, area);
     stop
 }
 
@@ -439,6 +445,34 @@ mod tests {
         assert_eq!(resolution(3840., 2160.), [1920, 1080]);
         assert_eq!(resolution(300., 600.), [300, 600]);
         assert_eq!(resolution(0., 0.), [1, 1]);
+    }
+
+    #[test]
+    fn tracks_have_plain_names() {
+        use crate::player::Entry;
+        let track = |id, kind: &str, lang: &str, title: &str| Entry {
+            id,
+            kind: kind.into(),
+            lang: lang.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let mut all = vec![
+            track(1, "sub", "eng", ""),
+            track(2, "sub", "eng", "SDH"),
+            track(3, "sub", "eng", "English (Forced)"),
+            track(4, "sub", "und", ""),
+            track(5, "sub", "eng", ""),
+            track(1, "audio", "mal", ""),
+        ];
+        all[3].forced = true;
+        all[5].channels = 6;
+        let names = |kind| menus::tracks(&all, kind).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        assert_eq!(
+            names("sub"),
+            ["English", "English · SDH", "English (Forced)", "Subtitles · foreign parts only", "English (3)"]
+        );
+        assert_eq!(names("audio"), ["Malayalam · 5.1"]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! OpenSubtitles file matching and Stremio fallback. The media client has no
 //! Hub credentials. Only a validated IMDb identifier is sent to the add-on.
+use crate::languages;
 use couchmates_core::api::SubtitleSearchRequest;
 use reqwest::{
     Client, StatusCode,
@@ -73,86 +74,14 @@ fn path(request: &SubtitleSearchRequest) -> Option<String> {
     }
 }
 
-fn language(code: &str) -> String {
-    let lower = code.trim().split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
-    match lower.as_str() {
-        "eng" => "en",
-        "mal" => "ml",
-        "hin" => "hi",
-        "tam" => "ta",
-        "tel" => "te",
-        "kan" => "kn",
-        "ben" => "bn",
-        "mar" => "mr",
-        "urd" => "ur",
-        "spa" => "es",
-        "fre" => "fr",
-        "fra" => "fr",
-        "ger" => "de",
-        "deu" => "de",
-        "ita" => "it",
-        "por" => "pt",
-        "rus" => "ru",
-        "jpn" => "ja",
-        "kor" => "ko",
-        "chi" => "zh",
-        "zho" => "zh",
-        "ara" => "ar",
-        "tur" => "tr",
-        "dut" => "nl",
-        "nld" => "nl",
-        "pol" => "pl",
-        "swe" => "sv",
-        "nor" => "no",
-        "dan" => "da",
-        "fin" => "fi",
-        "ind" => "id",
-        "tha" => "th",
-        "vie" => "vi",
-        "heb" => "he",
-        "gre" => "el",
-        "ell" => "el",
-        "ukr" => "uk",
-        "per" => "fa",
-        "fas" => "fa",
-        "may" => "ms",
-        "msa" => "ms",
-        "fil" => "tl",
-        "tgl" => "tl",
-        "pob" => "pt",
-        "hrv" => "hr",
-        "ron" => "ro",
-        "rum" => "ro",
-        "cze" => "cs",
-        "ces" => "cs",
-        "hun" => "hu",
-        "bul" => "bg",
-        "slv" => "sl",
-        "slo" => "sk",
-        "slk" => "sk",
-        "est" => "et",
-        "lit" => "lt",
-        "lav" => "lv",
-        "mac" => "mk",
-        "mkd" => "mk",
-        "srp" => "sr",
-        "scc" => "sr",
-        "sin" => "si",
-        "nep" => "ne",
-        "pan" => "pa",
-        "guj" => "gu",
-        _ => return lower,
-    }
-    .to_owned()
-}
-
 pub(super) struct Track {
     pub url: String,
     pub label: String,
+    pub language: String,
 }
 
 fn parse(data: &serde_json::Value, languages: &[String]) -> Vec<Track> {
-    let wanted: Vec<_> = languages.iter().map(|s| language(s)).collect();
+    let wanted: Vec<_> = languages.iter().map(|s| languages::short(s)).collect();
     data["subtitles"]
         .as_array()
         .into_iter()
@@ -163,7 +92,7 @@ fn parse(data: &serde_json::Value, languages: &[String]) -> Vec<Track> {
             if !crate::catalog::http_url(url) {
                 return None;
             }
-            let lang = language(row["lang"].as_str().unwrap_or("und"));
+            let lang = languages::short(row["lang"].as_str().unwrap_or("und"));
             if !wanted.is_empty() && !wanted.contains(&lang) {
                 return None;
             }
@@ -172,7 +101,7 @@ fn parse(data: &serde_json::Value, languages: &[String]) -> Vec<Track> {
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Subtitle {}", i + 1));
-            Some(Track { url: url.into(), label: format!("{}   {file}", lang.to_uppercase()) })
+            Some(Track { url: url.into(), label: file, language: languages::name(&lang) })
         })
         .take(1000)
         .collect()

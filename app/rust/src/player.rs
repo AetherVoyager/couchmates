@@ -109,6 +109,8 @@ unsafe fn entries(root: &Node) -> Vec<Entry> {
                 match (key, v.format) {
                     (b"id", 4) => e.id = v.value.number,
                     (b"selected", FLAG) => e.selected = v.value.flag != 0,
+                    (b"forced", FLAG) => e.forced = v.value.flag != 0,
+                    (b"demux-channel-count", 4) => e.channels = v.value.number,
                     (b"time", DOUBLE) => e.time = v.value.double,
                     (b"type", 1) => e.kind = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
                     (b"lang", 1) => e.lang = CStr::from_ptr(v.value.text).to_string_lossy().into_owned(),
@@ -130,6 +132,9 @@ pub(crate) struct Entry {
     pub device: String,
     pub id: i64,
     pub selected: bool,
+    /// Subtitles that only cover foreign speech and signs.
+    pub forced: bool,
+    pub channels: i64,
     pub time: f64,
     pub kind: String,
     pub lang: String,
@@ -519,6 +524,7 @@ impl Player {
         let title = CString::new(title.replace(char::is_control, " ")).unwrap_or_default();
         if self.send(SUB_ADD, &[c"sub-add", &path, c"select", &title]) {
             self.subtitles.loading = true;
+            self.subtitles.loaded = false;
             self.subtitles.message = "Loading subtitle…".into();
         } else {
             self.subtitles.message = "Could not load that subtitle.".into();
@@ -624,10 +630,11 @@ impl Player {
                     1 => self.playback.ended = true, // shutdown
                     5 if event.userdata == SUB_ADD => {
                         self.subtitles.loading = false;
+                        self.subtitles.loaded = event.error >= 0;
                         self.subtitles.message = if event.error < 0 {
                             "Could not load that subtitle. Try another file."
                         } else {
-                            "Subtitle loaded."
+                            "Subtitles on"
                         }
                         .into();
                     }

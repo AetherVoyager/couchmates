@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod community;
 pub mod history;
 pub mod hub;
+mod languages;
 pub mod palette;
 mod photo;
 pub mod player;
