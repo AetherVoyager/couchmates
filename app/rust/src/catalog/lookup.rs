@@ -4,6 +4,8 @@
 //! The library's server answers for titles it doesn't have too, so its
 //! details alone don't mean a title is there. Only a stream does.
 use super::*;
+use couchmates_core::api::MediaRequest;
+use futures_util::StreamExt;
 
 /// An opened title.
 pub struct Lookup {
@@ -33,7 +35,7 @@ pub fn requestable(video: &Video) -> bool {
         && video
             .released
             .as_deref()
-            .and_then(crate::community::release_date)
+            .and_then(crate::requests::release_date)
             .is_none_or(|at| at.timestamp() <= std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64)
 }
 
@@ -43,9 +45,63 @@ fn missing(own: &[Video], full: &[Video]) -> Vec<Video> {
     full.iter().filter(|v| requestable(v) && have.insert((v.season, v.episode))).cloned().collect()
 }
 
+/// A requested title to look for in the library.
+pub struct Wanted {
+    pub request: MediaRequest,
+    /// The season and episode numbers asked for, or None for a movie or a
+    /// whole show.
+    pub episodes: Option<Vec<(u64, u64)>>,
+}
+
+/// A requested title the library now plays.
+pub struct Arrived {
+    /// The id it was requested by, which the library's may differ from.
+    pub asked: String,
+    pub item: Item,
+    pub videos: Vec<Video>,
+    /// The requested episodes the library has a file for, in order.
+    pub episodes: Vec<Video>,
+}
+
+/// Which requested titles the library really has a file for, in the order
+/// asked. One whose lookup fails is left out.
+pub async fn arrived(config: AppConfig, wanted: Vec<Wanted>) -> Result<Vec<Arrived>, String> {
+    let providers = Providers::configured(&config)?;
+    if wanted.is_empty() || config.addon.is_none() {
+        return Ok(Vec::new());
+    }
+    let providers = (*providers).clone().load().await.0;
+    let checks = wanted.into_iter().map(|wanted| {
+        let item = Item::requested(&config, &wanted.request).map(|item| Item { providers: providers.clone(), ..item });
+        async move { item.ok()?.arrival(wanted).await }
+    });
+    Ok(futures_util::stream::iter(checks).buffered(6).filter_map(std::future::ready).collect().await)
+}
+
 impl Item {
+    async fn arrival(self, wanted: Wanted) -> Option<Arrived> {
+        let library = self.providers.sources.iter().find(|s| Self::is_library(s))?;
+        let (mut item, videos) = self.own(library).await.ok()??;
+        item.in_library = true;
+        let mut episodes = Vec::new();
+        if let Some(numbers) = wanted.episodes {
+            for video in &videos {
+                if let (Some(s), Some(e)) = (video.season, video.episode)
+                    && numbers.contains(&(s, e))
+                    && item.has_file(video).await
+                {
+                    episodes.push(video.clone());
+                }
+            }
+            if episodes.is_empty() {
+                return None;
+            }
+        }
+        Some(Arrived { asked: wanted.request.title_id, item, videos, episodes })
+    }
+
     /// The title a request is for, to open it. Its details aren't loaded.
-    pub fn requested(config: &AppConfig, request: &couchmates_core::api::MediaRequest) -> Result<Self, String> {
+    pub fn requested(config: &AppConfig, request: &MediaRequest) -> Result<Self, String> {
         let mut item =
             SavedItem { id: request.title_id.clone(), kind: request.kind.clone(), name: request.name.clone() }
                 .restore(&Providers::configured(config)?)?;

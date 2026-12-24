@@ -21,6 +21,9 @@ pub const TOOLTIP: Color32 = rgb(0x2A2D48);
 pub const OUTLINE: Color32 = rgb(0x2B2E47);
 /// The edge of outlined buttons and fields.
 pub const EDGE: Color32 = rgb(0x4A4E6C);
+/// Solid buttons that aren't a page's main action, and their text.
+pub const TONAL: Color32 = rgb(0x414659);
+pub const ON_TONAL: Color32 = rgb(0xDDE1F9);
 pub const MUTED: Color32 = rgb(0xAEB2CC);
 pub const FAINT: Color32 = rgb(0x737896);
 pub const ERROR: Color32 = rgb(0xFFB4AB);

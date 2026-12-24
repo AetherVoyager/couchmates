@@ -7,7 +7,7 @@ mod lookup;
 use couchmates_core::api::AppConfig;
 pub use credits::CreditPanel;
 pub use facts::Facts;
-pub use lookup::{Lookup, requestable};
+pub use lookup::{Arrived, Lookup, Wanted, arrived, requestable};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

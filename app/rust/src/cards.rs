@@ -17,7 +17,8 @@ use std::sync::Arc;
 const RADIUS: u8 = 10;
 
 /// Text wrapped to a width and cut after some rows. `spacing` is the line
-/// height as a multiple of the size, or 0 for the font's own.
+/// height as a multiple of the size, or 0 for the font's own. 0 rows means
+/// as many as it takes.
 pub fn lines(
     p: &Painter,
     text: &str,
@@ -28,12 +29,15 @@ pub fn lines(
     spacing: f32,
 ) -> Arc<Galley> {
     let mut format = eframe::egui::TextFormat::simple(font.clone(), ink);
+    if font.family == eframe::egui::FontFamily::Proportional {
+        format.extra_letter_spacing = fonts::tracking(font.size);
+    }
     if spacing > 0. {
         format.line_height = Some(font.size * spacing);
     }
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     job.wrap.max_width = width.max(1.);
-    job.wrap.max_rows = rows;
+    job.wrap.max_rows = if rows == 0 { usize::MAX } else { rows };
     p.layout_job(job)
 }
 
@@ -260,9 +264,14 @@ pub fn grid(ui: &mut Ui, base: f32, count: usize, mut cell: impl FnMut(&mut Ui, 
     }
 }
 
+/// How wide `chip` is with this label.
+pub fn chip_width(p: &Painter, label: &str) -> f32 {
+    lines(p, label, fonts::body(11.), Color32::WHITE, f32::INFINITY, 1, 0.).size().x + 31.
+}
+
 /// A small dark label over a poster, with its top-left corner at `at`.
 pub fn chip(p: &Painter, at: Pos2, label: &str, icon: char, color: Color32) -> Rect {
-    let text = p.layout_no_wrap(label.to_owned(), fonts::semibold(11.5), color);
+    let text = lines(p, label, fonts::body(11.), color, f32::INFINITY, 1, 0.);
     let r = Rect::from_min_size(at, vec2(text.size().x + 31., 22.));
     p.rect_filled(r, 6, Color32::from_black_alpha(199));
     icons::paint(p, pos2(r.left() + 13.5, r.center().y), 13., icon, color);

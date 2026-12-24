@@ -1,19 +1,18 @@
 //! One upcoming episode per requested show. Air dates are catalog estimates,
 //! not a promise that a stream will be available on the Hub.
-use super::{ALERT, GOLD, Job, MUTED, launch, now, take};
 use crate::catalog;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use couchmates_core::api::{AppConfig, MediaRequest, MediaRequests, request_status};
-use eframe::egui::{RichText, Ui};
+use couchmates_core::api::{AppConfig, MediaRequest, request_status};
 use serde_json::Value;
 use std::{cmp::Reverse, collections::BTreeMap};
 
-struct Episode {
-    at: DateTime<Utc>,
-    title: String,
-    season: u32,
-    episode: u32,
-    show: MediaRequest,
+pub(super) struct Episode {
+    pub at: DateTime<Utc>,
+    pub title: String,
+    pub poster: Option<String>,
+    pub season: u32,
+    pub episode: u32,
+    pub show: MediaRequest,
 }
 
 pub fn date(text: &str) -> Option<DateTime<Utc>> {
@@ -31,9 +30,9 @@ fn number(value: &Value) -> Option<u32> {
     u32::try_from(n).ok().filter(|v| *v > 0)
 }
 
-fn shows(board: &MediaRequests) -> Vec<MediaRequest> {
+fn shows(board: &[MediaRequest]) -> Vec<MediaRequest> {
     let mut shows = BTreeMap::new();
-    for row in &board.requests {
+    for row in board {
         if row.kind != "series" || row.status == request_status::DECLINED {
             continue;
         }
@@ -62,107 +61,73 @@ fn schedule(shows: &[MediaRequest], meta: Vec<(String, Value)>, start: i64) -> V
                 continue;
             }
             let title = video["title"].as_str().or_else(|| video["name"].as_str()).unwrap_or_default().to_owned();
-            episodes.insert(id.clone(), Episode { at, title, season, episode, show: show.clone() });
+            let poster = body["poster"].as_str().filter(|url| catalog::http_url(url)).map(str::to_owned);
+            episodes.insert(id.clone(), Episode { at, title, poster, season, episode, show: show.clone() });
         }
     }
     let mut episodes: Vec<_> = episodes.into_values().collect();
-    episodes.sort_by_key(|e| e.at);
+    let place = |e: &Episode| shows.iter().position(|s| s.title_id == e.show.title_id);
+    episodes.sort_by_key(|e| (e.at, place(e)));
     episodes
 }
 
-#[derive(Default)]
-pub(super) struct Upcoming {
-    job: Job<Vec<Episode>>,
-    result: Option<Result<Vec<Episode>, String>>,
+/// The next episode of up to 24 requested shows, soonest first.
+pub(super) async fn find(config: AppConfig, board: Vec<MediaRequest>) -> Result<Vec<Episode>, String> {
+    let shows = shows(&board);
+    if shows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = shows.iter().map(|r| r.title_id.clone()).collect::<Vec<_>>();
+    let metadata = catalog::announced(&config, &ids).await?;
+    Ok(schedule(&shows, metadata, Utc::now().timestamp()))
 }
 
-impl Upcoming {
-    pub(super) fn show(
-        &mut self,
-        ui: &mut Ui,
-        config: &AppConfig,
-        board: &MediaRequests,
-        filter: &str,
-    ) -> Option<MediaRequest> {
-        if let Some(result) = take(&mut self.job) {
-            self.result = Some(result);
-        }
-        if self.job.is_none() && self.result.is_none() {
-            let shows = shows(board);
-            if shows.is_empty() {
-                ui.label("No requested shows to check.");
-                return None;
-            }
-            let config = config.clone();
-            self.job = launch(ui.ctx(), async move {
-                let ids = shows.iter().map(|r| r.title_id.clone()).collect::<Vec<_>>();
-                let metadata = catalog::announced(&config, &ids).await?;
-                Ok(schedule(&shows, metadata, now()))
-            });
-        }
-        ui.colored_label(
-            MUTED,
-            "Next air dates for up to 24 requested shows over the next 180 days. Library availability may differ.",
-        );
-        let Some(result) = &self.result else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Checking episode schedules…");
-            });
-            return None;
-        };
-        let rows = match result {
-            Ok(rows) => rows,
-            Err(e) => {
-                ui.colored_label(ALERT, e);
-                return None;
-            }
-        };
-        let mut selected = None;
-        let mut count = 0;
-        let query = filter.trim().to_lowercase();
-        for row in rows.iter().filter(|r| r.at.timestamp() > now() && r.show.name.to_lowercase().contains(&query)) {
-            count += 1;
-            ui.separator();
-            ui.push_id(&row.show.title_id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(row.at.format("%b %d, %Y").to_string()).size(17.).strong().color(GOLD))
-                        .on_hover_text(row.at.format("%a, %b %d at %H:%M UTC").to_string());
-                    if ui.button(RichText::new(&row.show.name).size(18.).strong()).clicked() {
-                        selected = Some(row.show.clone());
-                    }
-                    ui.colored_label(MUTED, format!("S{:02}  E{:02}", row.season, row.episode));
-                    ui.label(&row.title);
-                })
-            });
-        }
-        if count == 0 {
-            ui.label(if query.is_empty() { "No upcoming episodes announced." } else { "No matching shows." });
-        }
-        selected
+/// "Tomorrow", "In 5 days", "In 3 weeks".
+pub(super) fn airs(at: NaiveDate, today: NaiveDate) -> String {
+    match (at - today).num_days() {
+        ..=0 => "Today".into(),
+        1 => "Tomorrow".into(),
+        days @ 2..14 => format!("In {days} days"),
+        days @ 14..60 => format!("In {} weeks", (days as f32 / 7.).round()),
+        days => format!("In {} months", (days as f32 / 30.).round()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::board::sample;
     use super::*;
     use serde_json::json;
 
     #[test]
+    fn air_dates_read_as_days_weeks_or_months() {
+        let today: NaiveDate = "2026-12-24".parse().unwrap();
+        for (days, text) in [
+            (0, "Today"),
+            (1, "Tomorrow"),
+            (13, "In 13 days"),
+            (14, "In 2 weeks"),
+            (59, "In 8 weeks"),
+            (75, "In 3 months"),
+        ] {
+            assert_eq!(airs(today + chrono::TimeDelta::days(days), today), text);
+        }
+    }
+
+    #[test]
     fn requests_are_grouped_prioritized_and_limited() {
-        let mut data: MediaRequests =
-            serde_json::from_str(include_str!("../../../../core/contract/media_requests.json")).unwrap();
-        let mut show = data.requests[1].clone();
-        data.requests[1].status = "declined".into();
+        let mut data = sample();
+        let mut show = data[1].clone();
+        data[1].status = "declined".into();
         assert!(shows(&data).is_empty());
         for i in 0..30 {
             show.title_id = format!("show{i}");
             show.updated_at = i;
-            data.requests.push(show.clone());
+            data.push(show.clone());
         }
-        data.requests[1].status = "pending".into();
-        data.requests[1].mine = true;
-        data.requests[1].updated_at = 0;
+        data[1].status = "pending".into();
+        data[1].mine = true;
+        data[1].updated_at = 0;
         let result = shows(&data);
         assert_eq!(result.len(), 24);
         assert!(result[0].mine);
@@ -171,9 +136,7 @@ mod tests {
 
     #[test]
     fn schedule_ignores_specials_and_invalid_dates_and_merges_providers() {
-        let board: MediaRequests =
-            serde_json::from_str(include_str!("../../../../core/contract/media_requests.json")).unwrap();
-        let requested = shows(&board);
+        let requested = shows(&sample());
         let id = requested[0].title_id.clone();
         let start = date("2026-12-21").unwrap().timestamp();
         let data = vec![

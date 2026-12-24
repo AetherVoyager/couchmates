@@ -1,5 +1,6 @@
 //! Buttons in the Flutter app's shapes: the white Play, the glass ones over
 //! artwork, and the filled, outlined and text buttons of pages and dialogs.
+//! Sizes are those Flutter uses on Windows, which are smaller than on phones.
 use crate::{fonts, icons, palette};
 use eframe::egui::{
     Color32, CursorIcon, FontId, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
@@ -50,7 +51,7 @@ pub fn play(ui: &mut Ui, icon: char, text: &str) -> Response {
         ink: palette::BACKGROUND,
         edge: Color32::TRANSPARENT,
         hover: Color32::from_black_alpha(22),
-        height: 50.,
+        height: 42.,
         icon: size,
         pad: [18., 26., 26.],
         font: fonts::bold(16.),
@@ -79,9 +80,9 @@ fn plain(fill: Color32, ink: Color32, edge: Color32) -> Shape {
         ink,
         edge,
         hover: ink.gamma_multiply(0.1),
-        height: 40.,
+        height: 32.,
         icon: 18.,
-        pad: [16., 20., 20.],
+        pad: [16., 24., 24.],
         font: fonts::semibold(14.),
     }
 }
@@ -89,6 +90,10 @@ fn plain(fill: Color32, ink: Color32, edge: Color32) -> Shape {
 /// A page's or dialog's main action, in the accent colour.
 pub fn filled(ui: &mut Ui, icon: Option<char>, text: &str) -> Response {
     draw(ui, icon, text, plain(palette::accent(), palette::on_accent(), Color32::TRANSPARENT))
+}
+/// A solid action that isn't the page's main one.
+pub fn tonal(ui: &mut Ui, icon: Option<char>, text: &str) -> Response {
+    draw(ui, icon, text, plain(palette::TONAL, palette::ON_TONAL, Color32::TRANSPARENT))
 }
 /// A quieter action.
 pub fn outlined(ui: &mut Ui, icon: Option<char>, text: &str) -> Response {
@@ -100,13 +105,15 @@ pub fn danger(ui: &mut Ui, icon: Option<char>, text: &str) -> Response {
 }
 /// The quietest action: just words, in the accent or another colour.
 pub fn text(ui: &mut Ui, icon: Option<char>, text: &str, ink: Color32) -> Response {
-    let shape = Shape { pad: [12., 12., 12.], ..plain(Color32::TRANSPARENT, ink, Color32::TRANSPARENT) };
+    let shape = Shape {
+        pad: [12., 12., if icon.is_some() { 16. } else { 12. }],
+        ..plain(Color32::TRANSPARENT, ink, Color32::TRANSPARENT)
+    };
     draw(ui, icon, text, shape)
 }
 /// The small dark button over the bottom of a poster, such as Request.
 pub fn over_poster(ui: &mut Ui, icon: char, text: &str) -> Response {
-    let shape =
-        Shape { height: 32., ..plain(Color32::from_black_alpha(222), Color32::WHITE, Color32::from_white_alpha(20)) };
+    let shape = Shape { ..plain(Color32::from_black_alpha(222), Color32::WHITE, Color32::from_white_alpha(20)) };
     draw(ui, Some(icon), text, shape)
 }
 

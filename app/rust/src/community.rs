@@ -1,25 +1,21 @@
 //! Account and social pages. Jobs belong to one signed-in desktop session.
 //! Dropping a session closes the receivers and stops outstanding HTTP work.
-mod alerts;
-mod upcoming;
 use crate::{form, hub::Hub};
 use couchmates_core::{api::*, rules};
-use eframe::egui::{self, Color32, RichText, TextEdit, Ui};
+use eframe::egui::{self, Color32, RichText, Ui};
 use std::{
     future::Future,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::oneshot;
-pub use upcoming::date as release_date;
 
 const GOLD: Color32 = crate::palette::ACCENT;
-const MUTED: Color32 = Color32::from_rgb(171, 181, 201);
 const GREEN: Color32 = Color32::from_rgb(117, 220, 175);
 const ALERT: Color32 = Color32::from_rgb(255, 152, 148);
 
-type Job<T> = Option<oneshot::Receiver<Result<T, String>>>;
+pub(crate) type Job<T> = Option<oneshot::Receiver<Result<T, String>>>;
 
-fn launch<T: Send + 'static>(
+pub(crate) fn launch<T: Send + 'static>(
     ctx: &egui::Context,
     job: impl Future<Output = Result<T, String>> + Send + 'static,
 ) -> Job<T> {
@@ -34,7 +30,7 @@ fn launch<T: Send + 'static>(
     Some(rx)
 }
 
-fn take<T>(job: &mut Job<T>) -> Option<Result<T, String>> {
+pub(crate) fn take<T>(job: &mut Job<T>) -> Option<Result<T, String>> {
     let answer = match job.as_mut()?.try_recv() {
         Ok(r) => r,
         Err(oneshot::error::TryRecvError::Empty) => return None,
@@ -58,18 +54,6 @@ fn age(t: i64) -> String {
     }
 }
 
-fn confirmed(ui: &mut Ui, label: &str) -> bool {
-    ui.menu_button(label, |ui| {
-        let accepted = ui.button(RichText::new(format!("Confirm {label}")).color(ALERT)).clicked();
-        if accepted || ui.button("Cancel").clicked() {
-            ui.close();
-        }
-        accepted
-    })
-    .inner
-    .unwrap_or(false)
-}
-
 fn service_name(service: &str) -> &str {
     match service {
         "trakt" => "Trakt",
@@ -90,7 +74,6 @@ struct Link {
 }
 
 enum Reply {
-    Board(MediaRequests),
     Profile(Profile),
     Trackers(TrackersResponse),
     Link(TrackerRequest, TrackerLinkStart),
@@ -114,74 +97,11 @@ pub struct Community {
     current_password: String,
     password: String,
     confirm_password: String,
-    board: Option<MediaRequests>,
-    alerts: alerts::Alerts,
-    selected: Option<MediaRequest>,
-    upcoming: upcoming::Upcoming,
-    filter: usize,
-    search: String,
     trackers: Option<TrackersResponse>,
     link: Option<Link>,
 }
 
-fn open(row: &MediaRequest) -> bool {
-    matches!(row.status.as_str(), request_status::PENDING | request_status::APPROVED)
-}
-
-fn join(row: &MediaRequest) -> Option<MediaRequestCreate> {
-    if row.mine || !open(row) || !(row.kind == "movie" || (row.season.is_some() && row.episode.is_some())) {
-        return None;
-    }
-    Some(MediaRequestCreate {
-        kind: row.kind.clone(),
-        title_id: row.title_id.clone(),
-        name: row.name.clone(),
-        year: row.year.clone(),
-        poster: row.poster.clone(),
-        season: row.season,
-        episode: row.episode,
-        episode_title: row.episode_title.clone(),
-    })
-}
-
-fn ranked(rows: &MediaRequests, filter: usize, query: &str) -> Vec<usize> {
-    let q = query.trim().to_lowercase();
-    let mut ids: Vec<_> = rows
-        .requests
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| {
-            let visible = match filter {
-                1 => r.mine,
-                2 => open(r),
-                3 => r.status == request_status::ADDED,
-                _ => true,
-            };
-            visible && (q.is_empty() || r.name.to_lowercase().contains(&q))
-        })
-        .map(|(i, _)| i)
-        .collect();
-    ids.sort_by_key(|i| {
-        let r = &rows.requests[*i];
-        (!open(r), std::cmp::Reverse(if open(r) { r.requested_by.len() } else { 0 }), std::cmp::Reverse(r.updated_at))
-    });
-    ids
-}
-
 impl Community {
-    /// Called on every frame while signed in.
-    pub fn tick(&mut self, ctx: &egui::Context, hub: &Hub) {
-        self.tick_alerts(ctx, hub);
-    }
-
-    pub fn refresh_requests(&mut self) {
-        self.board = None;
-        self.alerts.invalidate();
-        if self.page == "Requests" {
-            self.refresh = true;
-        }
-    }
-
     fn receive(&mut self) {
         let Some(result) = take(&mut self.job) else { return };
         match result {
@@ -192,10 +112,6 @@ impl Community {
             Ok(reply) => {
                 self.error = None;
                 match reply {
-                    Reply::Board(board) => {
-                        self.apply_board(board);
-                        self.upcoming = Default::default();
-                    }
                     Reply::Profile(p) => {
                         self.name = p.user.name.clone();
                         self.profile = Some(p);
@@ -241,13 +157,12 @@ impl Community {
         let h = hub.clone();
         self.job = match self.page.as_str() {
             "Profile" | "Password and devices" => launch(ctx, async move { h.profile().await.map(Reply::Profile) }),
-            "Requests" => launch(ctx, async move { h.requests().await.map(Reply::Board) }),
             "Trackers" => launch(ctx, async move { h.trackers().await.map(Reply::Trackers) }),
             _ => None,
         };
     }
 
-    pub fn show(&mut self, ui: &mut Ui, hub: &Hub, config: &AppConfig, page: &str) {
+    pub fn show(&mut self, ui: &mut Ui, hub: &Hub, page: &str) {
         if self.page != page {
             self.page = page.to_owned();
             self.job = None;
@@ -296,91 +211,11 @@ impl Community {
         ui.push_id(page, |ui| match page {
             "Profile" => self.account(ui, hub),
             "Password and devices" => self.security(ui, hub),
-            "Requests" => self.requests(ui, hub, config),
             "Trackers" => self.tracking(ui, hub),
             _ => {}
         });
         if self.refresh && self.job.is_none() {
             ui.ctx().request_repaint();
-        }
-    }
-
-    fn requests(&mut self, ui: &mut Ui, hub: &Hub, config: &AppConfig) {
-        let Some(board) = &self.board else { return };
-        self.alerts.seen();
-        ui.horizontal_wrapped(|ui| {
-            for (i, label) in ["All requests", "Mine", "Waiting", "Added", "Coming soon"].iter().enumerate() {
-                ui.selectable_value(&mut self.filter, i, *label);
-            }
-            ui.add(TextEdit::singleline(&mut self.search).hint_text("Filter by title").desired_width(190.));
-        });
-        if self.filter == 4 {
-            if let Some(row) = self.upcoming.show(ui, config, board, &self.search) {
-                self.selected = Some(row);
-            }
-            return;
-        }
-        let mut rows = ranked(board, self.filter, &self.search);
-        if self.filter < 2 {
-            self.alerts.filters(ui, board);
-            rows.retain(|i| !self.alerts.hidden(&board.requests[*i]));
-        }
-        if rows.is_empty() {
-            ui.label(if board.requests.is_empty() { "No requests yet." } else { "No matching requests." });
-        }
-        for i in rows {
-            let row = &board.requests[i];
-            ui.separator();
-            ui.push_id(&row.id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let (label, color) = match row.status.as_str() {
-                        "pending" => ("Requested", GOLD),
-                        "approved" => ("Approved", GREEN),
-                        "declined" => ("Declined", ALERT),
-                        "added" => ("Added", GREEN),
-                        _ => ("Unknown", MUTED),
-                    };
-                    ui.label(RichText::new(label.to_uppercase()).color(color).size(12.).strong());
-                    if ui.button(RichText::new(&row.name).size(19.).strong()).clicked() {
-                        self.selected = Some(row.clone());
-                    }
-                    if let Some(year) = &row.year {
-                        ui.colored_label(MUTED, year);
-                    }
-                    if let (Some(s), Some(e)) = (row.season, row.episode) {
-                        ui.strong(format!("S{s:02} E{e:02}"));
-                        if let Some(title) = &row.episode_title {
-                            ui.label(title);
-                        }
-                    }
-                });
-                if let Some(note) = &row.note {
-                    ui.label(note);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(MUTED, format!("{}   ·   {}", row.requested_by.join(", "), age(row.updated_at)));
-                    if row.mine {
-                        ui.colored_label(GOLD, "Yours");
-                    }
-                    if self.job.is_none() {
-                        let h = hub.clone();
-                        if row.mine && open(row) && confirmed(ui, "Withdraw") {
-                            let id = row.id.clone();
-                            self.job = launch(ui.ctx(), async move {
-                                h.withdraw_request(&MediaRequestCancel { id }).await?;
-                                Ok(Reply::Done("Request withdrawn."))
-                            });
-                        } else if let Some(body) = join(row)
-                            && ui.button("I want it too").clicked()
-                        {
-                            self.job = launch(ui.ctx(), async move {
-                                h.ask_for_title(&body).await?;
-                                Ok(Reply::Done("You joined the request."))
-                            });
-                        }
-                    }
-                });
-            });
         }
     }
 
@@ -657,35 +492,6 @@ mod tests {
         view.job = Some(rx);
         assert!(tx.send(Ok(reply)).is_ok());
         view.receive();
-    }
-
-    #[test]
-    fn requests_rank_waiting_first_and_filter_by_name_or_owner() {
-        let mut board: MediaRequests =
-            serde_json::from_str(include_str!("../../../core/contract/media_requests.json")).unwrap();
-        assert_eq!(ranked(&board, 0, ""), [0, 1]);
-        assert_eq!(ranked(&board, 1, ""), [0]);
-        assert_eq!(ranked(&board, 0, " BREAKING "), [1]);
-        board.requests[0].status = "added".into();
-        assert_eq!(ranked(&board, 0, ""), [1, 0]);
-        assert_eq!(ranked(&board, 3, ""), [0]);
-        assert_eq!(ranked(&board, 2, ""), [1]);
-    }
-
-    #[test]
-    fn join_preserves_episode_and_excludes_closed_owned_and_legacy_requests() {
-        let mut board: MediaRequests =
-            serde_json::from_str(include_str!("../../../core/contract/media_requests.json")).unwrap();
-        assert!(join(&board.requests[0]).is_none());
-        let series = &mut board.requests[1];
-        assert!(join(series).is_none());
-        series.season = Some(1);
-        series.episode = Some(3);
-        let request = join(series).unwrap();
-        assert_eq!((request.season, request.episode), (Some(1), Some(3)));
-        assert_eq!(request.title_id, series.title_id);
-        series.status = "declined".into();
-        assert!(join(series).is_none());
     }
 
     #[test]

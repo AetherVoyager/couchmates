@@ -11,6 +11,7 @@ use couchmates_desktop::{
     history::History,
     hub::Hub,
     player::Player,
+    requests::{self, Requests},
     room::Room,
     storage::Store,
     toasts, transport,
@@ -105,6 +106,7 @@ struct Desktop {
     page: &'static str,
     community: Community,
     friends: Friends,
+    requests: Requests,
     store: Option<Store>,
     preferences: couchmates_desktop::preferences::Preferences,
     voice: Voice,
@@ -222,7 +224,7 @@ impl Desktop {
                 }
                 match Store::open(&self.address, &config) {
                     Ok((store, saved, history)) => {
-                        self.community.load_alerts(store.alerts_path());
+                        self.requests.remember(store.alerts_path());
                         self.preferences = store.preferences.clone();
                         self.store = Some(store);
                         self.saved = saved;
@@ -290,7 +292,7 @@ impl Desktop {
                 }
             }
             Ok(Update::Requested) => {
-                self.community.refresh_requests();
+                self.requests.refresh();
                 self.notice = Some("Request sent. Check Requests for updates.".into());
             }
         }
@@ -522,7 +524,6 @@ impl Desktop {
         }
         #[cfg(any(all(windows, target_arch = "x86_64"), test))]
         self.updates.banner(ui, self.page == "About");
-        self.community.arrival(ui);
     }
 
     fn go(&mut self, ctx: &egui::Context, page: &'static str) {
@@ -593,9 +594,9 @@ impl Desktop {
 
     fn settings_page(&mut self, ui: &mut Ui) {
         self.status(ui);
-        let (hub, config) = self.session.as_ref().unwrap();
+        let (hub, _) = self.session.as_ref().unwrap();
         if SETTINGS[0].1.contains(&self.page) {
-            self.community.show(ui, hub, config, self.page);
+            self.community.show(ui, hub, self.page);
             return;
         }
         form::title(ui, self.page);
@@ -641,7 +642,7 @@ impl Desktop {
             self.go(&ctx, "Home");
         }
         ui.add_space(18.);
-        let unread = self.community.unseen_count() > 0;
+        let unread = self.requests.unseen();
         let home = self.page == "Home" && !self.listing_saved && self.selected_row.is_none() && !self.searching;
         let mut open_row = None;
         let mut target = None;
@@ -1063,8 +1064,7 @@ impl Desktop {
                                 } else if watched {
                                     ui.colored_label(ACCENT, "Watched");
                                 }
-                                let air_date =
-                                    video.released.as_deref().and_then(couchmates_desktop::community::release_date);
+                                let air_date = video.released.as_deref().and_then(requests::release_date);
                                 let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
                                 if let Some(date) = air_date.filter(|d| d.timestamp() > now) {
                                     ui.weak(format!("Airs {}", date.format("%d %b %Y")));
@@ -1346,6 +1346,7 @@ impl Desktop {
     }
     fn social(&mut self, ctx: &egui::Context) {
         let (hub, config) = self.session.as_ref().unwrap();
+        self.requests.tick(ctx, hub, config);
         let open = self.room.tick(ctx, self.playing.as_mut().map(|p| (&p.item, &p.video, &mut p.player)));
         let code = self.room.code().map(str::to_owned);
         if code != self.voice_code {
@@ -1369,7 +1370,6 @@ impl Desktop {
             playback: None,
             private: false,
         });
-        self.community.tick(ctx, hub);
         self.friends.tick(ctx, hub, config, &self.preferences, &mut self.room, now);
         if let Some(media) = open {
             let config = config.clone();
@@ -1683,7 +1683,7 @@ impl Desktop {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
         // Escape closes an open menu before it leaves the page.
-        let menu = egui::Popup::is_any_open(ui.ctx());
+        let menu = egui::Popup::is_any_open(ui.ctx()) || self.requests.dialog_open();
         if ui.input(|i| {
             i.key_pressed(egui::Key::Escape) && !menu
                 || i.pointer.button_clicked(egui::PointerButton::Extra1)
@@ -1699,6 +1699,16 @@ impl Desktop {
         let under_bar = self.details.is_some() || self.at_home();
         let mut pane = ui.new_child(egui::UiBuilder::new().max_rect(screen));
         pane.set_clip_rect(screen);
+        if self.page == "Requests" && self.details.is_none() {
+            // Its title and tabs stay put while its lists scroll.
+            pane.add_space(BAR);
+            let (hub, config) = self.session.as_ref().unwrap();
+            let width = f32::from(self.preferences.poster_width);
+            self.requests.page(&mut pane, hub, config, &mut self.art, width);
+            self.menu_bar(ui, screen);
+            self.after_page(ui.ctx());
+            return;
+        }
         ScrollArea::vertical()
             .id_salt((self.page, self.details.is_some(), self.selected_row, self.listing_saved))
             .auto_shrink(false)
@@ -1716,9 +1726,8 @@ impl Desktop {
                     if !under_bar {
                         self.status(ui);
                     }
-                    let (hub, config) = self.session.as_ref().unwrap();
+                    let (_, config) = self.session.as_ref().unwrap();
                     match self.page {
-                        "Requests" => self.community.show(ui, hub, config, self.page),
                         "Watch together" => {
                             self.room.panel(ui, config);
                             self.voice.ui(ui);
@@ -1732,14 +1741,25 @@ impl Desktop {
         if self.details.is_none() {
             self.menu_bar(ui, screen);
         }
-        if let Some(request) = self.community.take_title() {
-            let config = self.session.as_ref().unwrap().1.clone();
-            self.clear_page();
-            self.start(ui.ctx(), async move {
-                let item = Item::lookup(&config, &request.kind, &request.title_id, &request.name).await?;
-                let (item, videos) = item.full_details().await?;
-                Ok(Update::Videos(item, videos))
-            });
+        self.after_page(ui.ctx());
+    }
+
+    /// The request dialog, and what it, a notice or the Requests page opened.
+    fn after_page(&mut self, ctx: &egui::Context) {
+        self.requests.show_dialog(ctx, &self.session.as_ref().unwrap().0, &mut self.art);
+        match self.requests.take_open() {
+            Some(requests::Open::Title(item)) => {
+                self.clear_page();
+                self.start(ctx, async move {
+                    let found = item.look_up().await?;
+                    Ok(Update::Videos(found.item, found.videos))
+                });
+            }
+            Some(requests::Open::Play(item, videos, video)) => self.start(ctx, async move {
+                let streams = video.streams().await?;
+                Ok(Update::Start(item, videos, video, streams))
+            }),
+            None => {}
         }
     }
 }

@@ -3,7 +3,7 @@
 //! are in google/material-design-icons, font/MaterialIconsRound-Regular.codepoints.
 use crate::{fonts, palette};
 use eframe::egui::{
-    Align2, Color32, CursorIcon, Painter, Pos2, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, vec2,
+    Align2, Color32, CursorIcon, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, vec2,
 };
 
 /// Draw an icon centred on a point. `size` is its box, as in Flutter's `Icon`.
@@ -11,7 +11,18 @@ pub fn paint(p: &Painter, center: Pos2, size: f32, icon: char, color: Color32) {
     if icon == TAG_FACES {
         return smiley(p, center, size / 24., color);
     }
+    if icon == THUMB_UP_OUTLINE {
+        return thumb(p, center, size / 24., color);
+    }
     p.text(center, Align2::CENTER_CENTER, icon, fonts::icon(size), color);
+}
+
+/// The outlined thumb of Flutter's icons, which the rounded font only has filled.
+fn thumb(p: &Painter, c: Pos2, unit: f32, color: Color32) {
+    let at = |(x, y): (f32, f32)| c + vec2(x - 12., y - 12.) * unit;
+    let hand = [(8., 9.), (14., 3.), (14.6, 3.6), (13.3, 9.), (22., 9.), (22., 12.), (18.8, 20.), (8., 20.)];
+    p.add(Shape::closed_line(hand.map(at).to_vec(), (2. * unit, color)));
+    p.rect_filled(Rect::from_min_max(at((1., 9.)), at((5., 21.))), unit, color);
 }
 
 /// The outlined smiley of Flutter's icons, which the rounded font only has filled.
@@ -98,6 +109,7 @@ pub const EXPAND_MORE: char = '\u{e5cf}';
 pub const FASTFOOD: char = '\u{e57a}';
 pub const FAST_FORWARD: char = '\u{e01f}';
 pub const FAST_REWIND: char = '\u{e020}';
+pub const FIRE: char = '\u{ef55}';
 pub const FLAG: char = '\u{e153}';
 pub const FORMAT_SIZE: char = '\u{e245}';
 pub const FORUM: char = '\u{e0bf}';
@@ -176,6 +188,7 @@ pub const SYSTEM_UPDATE_ALT: char = '\u{e8d7}';
 pub const TAG_FACES: char = '\u{e420}';
 pub const THEATERS: char = '\u{e8da}';
 pub const THUMB_UP: char = '\u{e8dc}';
+pub const THUMB_UP_OUTLINE: char = '\u{e9f3}';
 pub const TIMER: char = '\u{e425}';
 pub const TRACK_CHANGES: char = '\u{e8e1}';
 pub const TUNE: char = '\u{e429}';

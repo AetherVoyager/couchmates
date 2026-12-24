@@ -14,6 +14,7 @@ pub mod palette;
 mod photo;
 pub mod player;
 pub mod preferences;
+pub mod requests;
 pub mod room;
 pub mod storage;
 pub mod subtitles;

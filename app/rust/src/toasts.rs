@@ -85,6 +85,10 @@ pub fn error(ctx: &Context, text: impl Into<String>) {
 pub fn action(ctx: &Context, tag: &str, text: impl Into<String>, button: &str) {
     add(ctx, Tone::Info, tag, text.into(), button);
 }
+/// Like `action`, for good news.
+pub fn offer(ctx: &Context, tag: &str, text: impl Into<String>, button: &str) {
+    add(ctx, Tone::Success, tag, text.into(), button);
+}
 pub fn taken(ctx: &Context, tag: &str) -> bool {
     let state = state(ctx);
     let mut state = state.lock().unwrap();

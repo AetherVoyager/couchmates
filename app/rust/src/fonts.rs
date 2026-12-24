@@ -68,6 +68,16 @@ fn named(name: &'static str) -> FontFamily {
 pub fn body(size: f32) -> FontId {
     FontId::proportional(size)
 }
+/// Material's space between the letters of running text at a size.
+pub fn tracking(size: f32) -> f32 {
+    match size {
+        ..11.5 => 0.5,
+        11.5..13. => 0.4,
+        13.0..15.0 => 0.25,
+        15.0..17.0 => 0.5,
+        _ => 0.,
+    }
+}
 /// Buttons, names and small titles.
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, named("Semibold"))
