@@ -5,7 +5,7 @@ use couchmates_desktop::{
     art::{Art, Kind, Look, page_tint},
     buttons,
     cards::{self, Card, fade},
-    catalog::{Item, Lookup, Video},
+    catalog::{Item, Lookup, Row, Video},
     fonts, icons, motion, palette,
     work::Job,
 };
@@ -260,8 +260,24 @@ impl Desktop {
                 }
             });
         }
+        // The library's newest titles stand out with their wide artwork.
+        let wide = |ui: &mut Ui, art: &mut Art, shelf: &Row| {
+            let width = poster * 1.9;
+            let mut open = None;
+            let all =
+                cards::shelf(ui, &shelf.title, true, shelf.items.len(), cards::landscape_height(width), |ui, i| {
+                    let item = &shelf.items[i];
+                    let url = item.background.as_deref().or(item.poster.as_deref());
+                    let note = item.release.as_deref().or(item.year.as_deref());
+                    let card = Card { id: &item.id, name: &item.name, url, note, ..Default::default() };
+                    if cards::landscape(ui, art, card, width).clicked() {
+                        open = Some(Act::Open(item.clone()));
+                    }
+                });
+            open.or_else(|| all.then(|| Act::SeeAll(shelf.title.clone())))
+        };
         let owned = &mut self.owned;
-        let mut row = |ui: &mut Ui, title: &str, items: &[Item], more: bool| {
+        let mut row = |ui: &mut Ui, art: &mut Art, title: &str, items: &[Item], more: bool| {
             let mut open = None;
             let mixed = items.iter().any(|i| !i.in_library);
             let all = cards::shelf(ui, title, more, items.len(), poster * 1.5, |ui, i| {
@@ -279,10 +295,11 @@ impl Desktop {
             open.or_else(|| all.then(|| Act::SeeAll(title.to_owned())))
         };
         if !self.saved.is_empty() {
-            act = row(ui, "My list", &self.saved, false).or(act);
+            act = row(ui, art, "My list", &self.saved, false).or(act);
         }
         for shelf in &self.rows {
-            act = row(ui, &shelf.title, &shelf.items, true).or(act);
+            act = if shelf.newest { wide(ui, art, shelf) } else { row(ui, art, &shelf.title, &shelf.items, true) }
+                .or(act);
         }
         ui.add_space(48.);
         match act {

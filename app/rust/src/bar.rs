@@ -1,7 +1,12 @@
 //! The menu across the top of wide windows, and the drawer that takes its
 //! place in narrow ones. After the Flutter app's home_screen.dart.
 use super::{Desktop, Page, design};
-use couchmates_desktop::{cards, fonts, form, icons, motion, palette};
+use couchmates_desktop::{
+    art::{Art, Kind, Look},
+    cards,
+    catalog::Row,
+    fonts, form, icons, motion, palette,
+};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Margin, Popup, Rect, Response, Role, ScrollArea, Sense,
     Shadow, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
@@ -116,6 +121,48 @@ pub fn choice(ui: &mut Ui, name: &str, selected: bool, width: f32) -> bool {
     hit.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
+/// Whose list it is: an icon, its colour and the words.
+fn origin(row: &Row) -> (char, Color32, String) {
+    match &row.addon {
+        None => (icons::CHECK_CIRCLE, palette::accent(), "Your library".into()),
+        Some(addon) => (icons::ARROW_OUTWARD, palette::MUTED, format!("From {addon}")),
+    }
+}
+
+/// A list in the Libraries menu. The library's own are over a backdrop of one
+/// of their titles. Those from add-ons are plain, as they may hold titles that
+/// aren't in the library.
+fn catalog(ui: &mut Ui, art: &mut Art, row: &Row, name: &str, picture: Option<&str>, on: bool, width: f32) -> bool {
+    let (r, hit) = ui.allocate_exact_size(vec2(width, if row.addon.is_some() { 58. } else { 84. }), Sense::click());
+    let (icon, ink, words) = origin(row);
+    hit.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, true, on, format!("{name}, {words}")));
+    if !ui.is_rect_visible(r) {
+        return false;
+    }
+    let card = r.shrink2(vec2(6., 4.));
+    let grown = ui.ctx().animate_bool_with_time(hit.id.with("grown"), hit.hovered() || hit.has_focus(), 0.2);
+    let look = Look::new(Kind::Wide).radius(palette::RADIUS).align(0.5, 0.25).zoom(1. + 0.05 * grown);
+    if row.addon.is_some() {
+        ui.painter().rect_filled(card, palette::RADIUS, white(0.03 + 0.06 * grown));
+    } else {
+        if !art.cover(ui, card, picture, look) {
+            cards::horizon(ui.painter(), card, name);
+        }
+        let shade = Color32::from_black_alpha((150. - 25. * grown) as u8);
+        ui.painter().rect_filled(card, palette::RADIUS, shade);
+    }
+    let p = ui.painter();
+    let edge = white(0.12).lerp_to_gamma(palette::accent(), if on { 1. } else { grown });
+    p.rect_stroke(card, palette::RADIUS, Stroke::new(1. + grown.max(f32::from(on)), edge), StrokeKind::Inside);
+    let left = card.left() + 14.;
+    let title = cards::lines(p, name, fonts::semibold(16.), Color32::WHITE, card.width() - 28., 1, 0.);
+    p.galley(pos2(left, card.center().y - 21.), title, Color32::WHITE);
+    icons::paint(p, pos2(left + 7., card.center().y + 13.), 14., icon, ink);
+    let words = cards::lines(p, &words, fonts::body(12.), white(0.88), card.width() - 50., 1, 0.);
+    p.galley(pos2(left + 20., card.center().y + 13. - words.size().y / 2.), words, ink);
+    hit.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
 /// A line of the account menu.
 fn action(ui: &mut Ui, icon: char, name: &str, width: f32) -> bool {
     let (r, hit) = ui.allocate_exact_size(vec2(width, 48.), Sense::click());
@@ -136,23 +183,26 @@ fn rule(ui: &mut Ui, width: f32) {
 
 impl Desktop {
     /// The kinds of catalogs, in the order the server lists them.
-    fn groups(&self) -> Vec<&str> {
-        let mut groups: Vec<&str> = Vec::new();
+    fn groups(&self) -> Vec<String> {
+        let mut groups: Vec<String> = Vec::new();
         for row in &self.rows {
-            if !groups.contains(&row.group.as_str()) {
-                groups.push(&row.group);
+            if !groups.contains(&row.group) {
+                groups.push(row.group.clone());
             }
         }
         groups
     }
 
-    fn libraries(&self, ui: &mut Ui) -> Option<Go> {
-        const WIDTH: f32 = 244.;
+    fn libraries(&mut self, ui: &mut Ui) -> Option<Go> {
+        const WIDTH: f32 = 300.;
         let mut go = None;
         ui.set_width(WIDTH);
         ui.spacing_mut().item_spacing.y = 0.;
         let groups = self.groups();
-        ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 120.).show(ui, |ui| {
+        let mut shown = Vec::new();
+        let tall = ui.ctx().content_rect().height() - 120.;
+        ui.set_max_height(tall);
+        ScrollArea::vertical().max_height(tall).show(ui, |ui| {
             for (i, group) in groups.iter().enumerate() {
                 if groups.len() > 1 {
                     ui.add_space(if i == 0 { 6. } else { 14. });
@@ -167,7 +217,14 @@ impl Desktop {
                 for row in self.rows.iter().filter(|r| r.group == *group) {
                     let name = if groups.len() > 1 { &row.name } else { &row.title };
                     let page = Page::Library(row.title.clone());
-                    if choice(ui, name, self.page == page, WIDTH) {
+                    // Lists often start with the same title, so each takes one
+                    // that isn't shown yet.
+                    let pictures = || row.items.iter().filter_map(|i| i.background.as_deref());
+                    let picture = pictures().find(|p| !shown.contains(p)).or_else(|| pictures().next());
+                    if row.addon.is_none() {
+                        shown.extend(picture);
+                    }
+                    if catalog(ui, &mut self.art, row, name, picture, self.page == page, WIDTH) {
                         go = Some(Go::Page(page));
                         ui.close();
                     }
@@ -437,7 +494,7 @@ impl Desktop {
                 if groups.len() > 1 {
                     label(ui, group, 12.);
                 }
-                for row in self.rows.iter().filter(|r| r.group == **group) {
+                for row in self.rows.iter().filter(|r| r.group == *group) {
                     let page = Page::Library(row.title.clone());
                     let on = self.page == page;
                     let (r, hit) = ui.allocate_exact_size(vec2(r.width(), 36.), Sense::click());
@@ -450,8 +507,11 @@ impl Desktop {
                     }
                     let ink = if on || hit.hovered() || hit.has_focus() { Color32::WHITE } else { palette::MUTED };
                     let font = if on { fonts::semibold(14.) } else { fonts::body(14.) };
-                    let words = cards::lines(p, name, font, ink, r.width() - 90., 1, 0.);
+                    let words = cards::lines(p, name, font, ink, r.width() - 110., 1, 0.);
                     p.galley(pos2(r.left() + 74., r.center().y - words.size().y / 2.), words, ink);
+                    let (icon, ink, words) = origin(row);
+                    icons::paint(p, r.right_center() - vec2(22., 0.), 16., icon, ink);
+                    let hit = hit.on_hover_text(words);
                     if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         go = Some(Go::Page(page));
                     }

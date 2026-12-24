@@ -157,7 +157,11 @@ fn header(ui: &mut Ui, row: &Row, genre: Option<&str>, shade: Color32) -> (bool,
     let left = r.left() + 52.;
     let mut format = eframe::egui::TextFormat::simple(fonts::semibold(12.), palette::accent());
     format.extra_letter_spacing = 1.4;
-    let group = eframe::egui::text::LayoutJob::single_section(row.group.to_uppercase(), format);
+    let eyebrow = match &row.addon {
+        Some(addon) => format!("{}  ·  From {addon}", row.group),
+        None => format!("{}  ·  Your library", row.group),
+    };
+    let group = eframe::egui::text::LayoutJob::single_section(eyebrow.to_uppercase(), format);
     let group = ui.painter().layout_job(group);
     ui.painter().galley(pos2(left, r.top()), group, Color32::WHITE);
     let room = r.width() - 52. - if row.genres.is_empty() { 0. } else { 170. };

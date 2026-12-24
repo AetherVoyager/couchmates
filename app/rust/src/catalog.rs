@@ -23,6 +23,10 @@ pub struct Row {
     pub name: String,
     /// What it lists: Movies, Shows or another kind of title.
     pub group: String,
+    /// The add-on it comes from, or None for the library's own.
+    pub addon: Option<String>,
+    /// The library's newest titles.
+    pub newest: bool,
     pub items: Vec<Item>,
     pub genres: Vec<String>,
     pub genre: Option<String>,
@@ -347,16 +351,24 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
                 }
             };
             let mut name = field(c, "name").unwrap_or(id).to_owned();
+            let newest = source.extra_name.is_none() && name.trim().eq_ignore_ascii_case("recently added");
+            if newest {
+                name = "In library".into();
+            }
             let mut title = format!("{label} · {name}");
             if !names.insert(title.clone())
                 && let Some(n) = &source.extra_name
             {
-                let source = format!(" ({n})");
-                title.push_str(&source);
-                name.push_str(&source);
+                title.push_str(&format!(" ({n})"));
             }
             let endpoint = source.endpoint("catalog", kind, id, query);
-            let mut row = Row { name, group: label.clone(), ..Row::local(&title, vec![]) };
+            let mut row = Row {
+                name,
+                group: label.clone(),
+                addon: source.extra_name.clone(),
+                newest,
+                ..Row::local(&title, vec![])
+            };
             if query.is_none() {
                 row.genres = list(&c["extra"])
                     .iter()
@@ -442,6 +454,8 @@ impl Row {
             title: title.into(),
             name: title.into(),
             group: String::new(),
+            addon: None,
+            newest: false,
             items,
             genres: Vec::new(),
             genre: None,
