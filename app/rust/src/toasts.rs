@@ -4,8 +4,8 @@
 //! its close button, and waits while the pointer is on it.
 use crate::{fonts, icons, palette};
 use eframe::egui::{
-    self, Align2, Area, Color32, Context, CornerRadius, CursorIcon, Id, Order, Rect, Role, Sense, Shadow, StrokeKind,
-    Ui, WidgetInfo, pos2, vec2,
+    Area, Color32, Context, CornerRadius, CursorIcon, Id, Order, Rect, Role, Sense, Shadow, StrokeKind, Ui, WidgetInfo,
+    pos2, vec2,
 };
 use std::sync::{Arc, Mutex};
 
@@ -42,7 +42,7 @@ struct State {
 }
 
 fn state(ctx: &Context) -> Arc<Mutex<State>> {
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<State>>>(Id::new("toasts")).clone())
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<State>>>(Id::unique("toasts")).clone())
 }
 
 fn add(ctx: &Context, tone: Tone, tag: &str, text: String, action: &str) {
@@ -117,7 +117,7 @@ pub fn draw(ctx: &Context) {
     let mut taken = Vec::new();
     for toast in &mut state.list {
         let at = pos2(screen.right() - 16. - width, y);
-        let (height, pressed) = Area::new(Id::new(("toast", toast.id)))
+        let (height, pressed) = Area::new(Id::unique(("toast", toast.id)))
             .order(Order::Tooltip)
             .fixed_pos(at)
             .constrain(false)
@@ -169,7 +169,8 @@ fn card(ui: &mut Ui, toast: &mut Toast, width: f32, dt: f32) -> (f32, bool) {
             pos2(r.right() - 44. - label.size().x / 2. - 10., r.center().y),
             label.size() + vec2(20., 14.),
         );
-        let hit = ui.interact(area, ui.id().with("action"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let hit =
+            ui.interact(area, ui.scope_id().with("action"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &toast.action));
         held |= hit.hovered();
         if hit.hovered() || hit.has_focus() {
@@ -182,7 +183,7 @@ fn card(ui: &mut Ui, toast: &mut Toast, width: f32, dt: f32) -> (f32, bool) {
         }
     }
     let spot = Rect::from_center_size(pos2(r.right() - 20., r.center().y), vec2(32., 32.));
-    let hit = ui.interact(spot, ui.id().with("close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let hit = ui.interact(spot, ui.scope_id().with("close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close"));
     held |= hit.hovered();
     let ink = if hit.hovered() || hit.has_focus() { Color32::WHITE } else { palette::MUTED };
@@ -206,7 +207,7 @@ mod tests {
     use super::*;
 
     fn frame(ctx: &Context) {
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| draw(ui.ctx()));
+        let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| draw(ui.ctx()));
         output.textures_delta.clear();
     }
     fn texts(ctx: &Context) -> Vec<String> {

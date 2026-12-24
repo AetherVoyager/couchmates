@@ -2,9 +2,11 @@
 mod discovery;
 pub(crate) use discovery::announced;
 mod credits;
+mod facts;
 mod lookup;
 use couchmates_core::api::AppConfig;
 pub use credits::CreditPanel;
+pub use facts::Facts;
 pub use lookup::{Lookup, requestable};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,13 @@ pub struct Item {
     pub subtitle: String,
     pub cast: Vec<String>,
     pub year: Option<String>,
+    /// The years as the catalog writes them, such as "2021–".
+    pub release: Option<String>,
+    pub runtime: Option<String>,
+    pub rating: Option<f64>,
+    pub genres: Vec<String>,
+    /// The title's lettering as a transparent picture.
+    pub logo: Option<String>,
     pub in_library: bool,
     credits: Box<credits::Metadata>,
     pub poster: Option<String>,
@@ -53,9 +62,11 @@ pub struct Item {
 pub struct Video {
     pub id: String,
     pub kind: String,
+    /// The number and name together, such as "S01 E02   Pilot".
     pub title: String,
     /// The title without its season and episode number.
     pub name: String,
+    pub thumbnail: Option<String>,
     pub season: Option<u64>,
     pub episode: Option<u64>,
     pub released: Option<String>,
@@ -66,6 +77,9 @@ pub struct Video {
 #[derive(Clone)]
 pub struct Stream {
     pub title: String,
+    /// The version's short name, such as "1080p".
+    pub label: String,
+    pub facts: Facts,
     pub url: String,
     pub(crate) headers: StreamHeaders,
 }
@@ -493,6 +507,11 @@ impl SavedItem {
             subtitle: String::new(),
             cast: Vec::new(),
             year: None,
+            release: None,
+            runtime: None,
+            rating: None,
+            genres: Vec::new(),
+            logo: None,
             in_library: false,
             credits: Default::default(),
             poster: None,
@@ -541,7 +560,9 @@ impl Item {
     }
 
     fn update(&mut self, m: &Value) {
-        for (key, target) in [("poster", &mut self.poster), ("background", &mut self.background)] {
+        for (key, target) in
+            [("poster", &mut self.poster), ("background", &mut self.background), ("logo", &mut self.logo)]
+        {
             if let Some(url) = field(m, key).filter(|s| http_url(s)) {
                 *target = Some(url.to_owned());
             }
@@ -567,6 +588,12 @@ impl Item {
         .join(" · ");
         if !subtitle.is_empty() {
             self.subtitle = subtitle;
+        }
+        self.release = scalar("releaseInfo").or_else(|| scalar("year")).or_else(|| self.release.take());
+        self.runtime = scalar("runtime").or_else(|| self.runtime.take());
+        self.rating = scalar("imdbRating").and_then(|r| r.parse().ok()).filter(|r| *r > 0.).or(self.rating);
+        if !genres.is_empty() {
+            self.genres = genres;
         }
         self.year = discovery::year(m).or_else(|| self.year.take());
         self.credits.update(m);
@@ -596,6 +623,7 @@ impl Item {
                         id: id.into(),
                         title,
                         name: name.trim().to_owned(),
+                        thumbnail: field(v, "thumbnail").filter(|s| http_url(s)).map(str::to_owned),
                         season,
                         episode,
                         released: field(v, "released").map(str::to_owned),
@@ -656,6 +684,7 @@ impl Item {
             id: self.id.clone(),
             title: self.name.clone(),
             name: self.name.clone(),
+            thumbnail: None,
             kind: self.kind.clone(),
             season: None,
             episode: None,
@@ -679,10 +708,18 @@ fn parse_stream(entry: &Value, source: Option<&str>) -> Option<Stream> {
     let name = field(entry, "name").unwrap_or("Play");
     let detail = field(entry, "title").or_else(|| field(entry, "description")).or_else(|| field(hints, "filename"));
     let title = [source, Some(name), detail].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    Some(Stream { title, url: url.into(), headers })
+    let facts = Facts::parse(entry);
+    Some(Stream { title, label: name.into(), facts, url: url.into(), headers })
 }
 
 impl Video {
+    /// The name to show, which is the number when it has none.
+    pub fn label(&self) -> String {
+        match self.episode {
+            Some(number) if self.name.is_empty() => format!("Episode {number}"),
+            _ => self.name.clone(),
+        }
+    }
     pub async fn streams(&self) -> Result<Vec<Stream>, String> {
         let sources: Vec<_> =
             self.providers.sources.iter().filter(|s| s.supports("stream", &self.kind, &self.id)).collect();
