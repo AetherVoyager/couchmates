@@ -51,11 +51,11 @@ impl Voice {
             if session.ui(ui) {
                 self.session = None;
             }
-        } else if ui.button("Join voice").clicked() {
+        } else if crate::buttons::tonal(ui, Some(crate::icons::HEADSET_MIC), "Join voice chat").clicked() {
             self.session = Some(native::Session::start(_runtime, _hub.clone(), _code.clone()));
         }
         #[cfg(not(feature = "livekit"))]
-        ui.weak("This build doesn’t include LiveKit voice.");
+        ui.weak("This build doesn't include voice chat.");
     }
 }
 

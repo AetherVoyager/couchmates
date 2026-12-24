@@ -219,8 +219,8 @@ impl Desktop {
             p.galley(pos2(r.left() + 72., r.center().y + 1.), user, Color32::WHITE);
             rule(ui, WIDTH);
             for (icon, text, choice) in [
-                (icons::PERSON_OUTLINE, "Profile", Go::Page(Page::Settings("Profile"))),
-                (icons::SETTINGS, "Settings", Go::Page(Page::Settings("Appearance"))),
+                (icons::PERSON_OUTLINE, "Profile", Go::Page(Page::Profile)),
+                (icons::SETTINGS, "Settings", Go::Page(Page::Settings(""))),
                 (icons::LOGOUT, "Sign out", Go::SignOut),
             ] {
                 if text == "Sign out" {

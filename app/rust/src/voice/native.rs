@@ -1,6 +1,8 @@
 mod direct;
 use super::{Handle, Hub, check_grant, egui};
+use crate::{buttons, cards, fonts, form, icons, palette};
 use couchmates_core::api::VoiceTokenRequest;
+use eframe::egui::{Align, Color32, Layout, RichText, Sense, vec2};
 use livekit::prelude::*;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -62,87 +64,117 @@ impl Session {
         s.connected && s.members.iter().any(|m| m.speaking && !m.silenced)
     }
 
+    /// The microphone, who is in voice and the sound devices. True to leave.
     pub(super) fn ui(&mut self, ui: &mut egui::Ui) -> bool {
         let s = self.state.borrow().clone();
         let closed = self.commands.is_closed();
         if !closed {
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
-        let status = if closed {
-            "Voice disconnected"
-        } else if s.reconnecting {
-            "Voice reconnecting…"
-        } else if s.connected {
-            "Voice connected"
-        } else {
-            "Connecting voice…"
+        let ready = (s.connected || s.mic) && !closed;
+        let status = match (closed, s.reconnecting, s.connected, s.mic) {
+            (true, ..) => "Voice chat didn't connect.",
+            (_, true, ..) => "Reconnecting voice chat…",
+            (_, _, false, _) => "Joining voice chat…",
+            (_, _, _, true) => "You can be heard.",
+            _ => "Muted. Click the mic to talk.",
         };
         let leave = ui
-            .horizontal_wrapped(|ui| {
-                ui.strong(status);
-                if (s.connected || s.mic)
-                    && !closed
-                    && ui.button(if s.mic { "Mute mic" } else { "Unmute mic" }).clicked()
-                {
+            .horizontal(|ui| {
+                let name = if s.mic { "Mute" } else { "Unmute" };
+                let icon = if s.mic { icons::MIC } else { icons::MIC_OFF };
+                if buttons::round(ui, icon, name, s.mic).clicked() && ready {
                     let _ = self.commands.send(Command::Mic(!s.mic));
                 }
-                ui.button(if closed { "Dismiss" } else { "Leave voice" }).clicked()
+                ui.add_space(8.);
+                ui.label(RichText::new(status).font(fonts::body(14.)));
+                let away = if closed { "Close" } else { "Leave voice" };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    buttons::text(ui, None, away, palette::accent()).clicked()
+                })
+                .inner
             })
             .inner;
-        if let Some(error) = s.warning {
-            ui.colored_label(crate::palette::ACCENT, error);
+        if let Some(error) = &s.warning {
+            ui.add_space(4.);
+            cards::paragraph(ui, error, fonts::body(14.), palette::ERROR, 0, 1.43);
         }
         if s.connected && !closed {
-            if s.mic {
-                ui.add(egui::ProgressBar::new(s.level).text("Microphone"));
-            }
-            for m in s.members {
-                ui.push_id(&m.id, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(&m.name);
-                        ui.weak(if m.silenced {
-                            "Silenced"
-                        } else if m.speaking {
-                            "Speaking"
-                        } else if m.audible {
-                            "Listening"
-                        } else {
-                            "Mic off"
-                        });
-                        if ui.small_button(if m.silenced { "Restore audio" } else { "Silence" }).clicked() {
-                            let _ = self.commands.send(Command::Silence(m.id.clone(), !m.silenced));
-                        }
-                    });
-                });
-            }
-            ui.collapsing("Audio devices", |ui| {
-                for (label, list, current, input) in
-                    [("Microphone", s.inputs, s.input, true), ("Speakers", s.outputs, s.output, false)]
-                {
-                    let selected = list
-                        .iter()
-                        .find(|(id, _)| Some(id) == current.as_ref())
-                        .map(|(_, name)| name.as_str())
-                        .unwrap_or("System default");
-                    egui::ComboBox::from_label(label).selected_text(selected).show_ui(ui, |ui| {
-                        for (id, name) in &list {
-                            if ui.selectable_label(current.as_ref() == Some(id), name).clicked() {
-                                let _ = self.commands.send(if input {
-                                    Command::Input(id.clone())
-                                } else {
-                                    Command::Output(id.clone())
-                                });
-                            }
-                        }
-                    });
-                }
-                if ui.small_button("Refresh devices").clicked() {
-                    let _ = self.commands.send(Command::Refresh);
-                }
-            });
+            self.check(ui, &s);
         }
         leave
     }
+
+    /// Proof that voice works: your level, and who can be heard.
+    fn check(&self, ui: &mut egui::Ui, s: &State) {
+        ui.add_space(12.);
+        ui.label(RichText::new("Voice check").font(fonts::semibold(14.)));
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            icon(ui, if s.mic { icons::MIC } else { icons::MIC_OFF }, Color32::WHITE);
+            ui.label("Your mic");
+            ui.add_space(4.);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.), Sense::hover());
+            ui.painter().rect_filled(r, 4, palette::TOOLTIP);
+            let level = if s.mic { s.level } else { 0. };
+            ui.painter().rect_filled(r.with_max_x(r.left() + r.width() * level), 4, SPEAKING);
+        });
+        ui.add_space(4.);
+        let hint = if s.mic { "Talk: the bar should move." } else { "Unmute to test your mic." };
+        ui.label(RichText::new(hint).font(fonts::body(12.)).color(palette::MUTED));
+        ui.add_space(8.);
+        if s.members.is_empty() {
+            ui.label(RichText::new("Nobody else is in voice yet.").font(fonts::body(12.)));
+        }
+        for m in &s.members {
+            let (mark, ink, note) = match () {
+                _ if m.silenced => (icons::VOLUME_OFF, palette::MUTED, "silenced by you"),
+                _ if m.speaking => (icons::GRAPHIC_EQ, SPEAKING, "speaking"),
+                _ if m.audible => (icons::MIC, Color32::WHITE, "audio reaching you"),
+                _ => (icons::MIC_OFF, Color32::WHITE, "muted"),
+            };
+            ui.push_id(&m.id, |ui| {
+                ui.horizontal(|ui| {
+                    icon(ui, mark, ink);
+                    ui.label(&m.name);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let act = if m.silenced { "Hear again" } else { "Silence" };
+                        if buttons::text(ui, None, act, palette::accent()).clicked() {
+                            let _ = self.commands.send(Command::Silence(m.id.clone(), !m.silenced));
+                        }
+                        ui.label(RichText::new(note).font(fonts::body(12.)).color(palette::MUTED));
+                    });
+                });
+            });
+        }
+        ui.add_space(8.);
+        for (title, list, current, input) in
+            [("Microphone", &s.inputs, &s.input, true), ("Speakers", &s.outputs, &s.output, false)]
+        {
+            let mut options = vec![(None, "System default".to_owned())];
+            options.extend(list.iter().map(|(id, name)| (Some(id.clone()), name.clone())));
+            let mut chosen = current.clone().filter(|id| list.iter().any(|(known, _)| known == id));
+            let options: Vec<_> = options.iter().map(|(id, name)| (id.clone(), name.as_str())).collect();
+            let before = chosen.clone();
+            form::pick(ui, None, (title, ""), &mut chosen, &options);
+            if chosen != before
+                && let Some(id) = chosen
+            {
+                let _ = self.commands.send(if input { Command::Input(id) } else { Command::Output(id) });
+            }
+        }
+        if buttons::text(ui, None, "Look for new devices", palette::accent()).clicked() {
+            let _ = self.commands.send(Command::Refresh);
+        }
+    }
+}
+
+/// Someone's voice, as a colour.
+const SPEAKING: Color32 = Color32::from_rgb(0x00, 0xE6, 0x76);
+
+fn icon(ui: &mut egui::Ui, icon: char, ink: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(18., 24.), Sense::hover());
+    icons::paint(ui.painter(), r.center(), 18., icon, ink);
 }
 
 impl State {

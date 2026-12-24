@@ -211,6 +211,11 @@ impl Hub {
         Ok(Self { client, base, authorization: Arc::new(Mutex::new(Some(header))) })
     }
 
+    /// The Hub's name on the network, as in its address.
+    pub fn host(&self) -> &str {
+        self.base.host_str().unwrap_or_default()
+    }
+
     fn request(&self, method: Method, path: &str, query: &[(&str, &str)]) -> Result<RequestBuilder, String> {
         let header = self.authorization.lock().expect("session lock").clone().ok_or(SIGNED_OUT)?;
         let mut url = endpoint(&self.base, path);

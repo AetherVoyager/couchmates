@@ -271,7 +271,7 @@ impl Media {
         Some(Choice { stream, audio: self.audio, subtitle: self.subtitle })
     }
 
-    fn show(&mut self, ui: &mut Ui, (audio, subtitles): (&str, &str), shade: Color32) -> Option<usize> {
+    fn show(&mut self, ui: &mut Ui, wishes: &tracks::Wishes, shade: Color32) -> Option<usize> {
         let stream = self.list.get(self.version)?.clone();
         let facts = &stream.facts;
         let join = |parts: [Option<&String>; 2]| parts.into_iter().flatten().cloned().collect::<Vec<_>>().join(" · ");
@@ -311,7 +311,7 @@ impl Media {
                 pill(ui, icons::SUBTITLES, "Subtitles", "Pick in the player", false, Some(tip));
                 return;
             }
-            let (sound, text) = tracks::expected(known, audio, subtitles);
+            let (sound, text) = tracks::expected(known, wishes);
             let (sound, text) = (self.audio.or(sound), self.subtitle.unwrap_or(text));
             let entry = |t: &&FileTrack| (t.index, tracks::name(t), tracks::detail(t));
             let list = of("audio");
@@ -554,9 +554,9 @@ impl Desktop {
                 page.media.follow(ui.ctx(), video, &hub);
                 if !page.media.list.is_empty() {
                     ui.add_space(18.);
-                    let prefs = &self.preferences;
+                    let wishes = tracks::Wishes::new(&self.preferences);
                     let shade = self.shade;
-                    if let Some(version) = page.media.show(ui, (&prefs.audio, &prefs.subtitles), shade) {
+                    if let Some(version) = page.media.show(ui, &wishes, shade) {
                         page.media.read(ui.ctx(), version, &hub);
                     }
                 }

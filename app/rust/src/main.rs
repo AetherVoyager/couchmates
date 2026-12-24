@@ -6,7 +6,7 @@ use couchmates_desktop::{
     art::Art,
     catalog::{self, Item, Row, Stream, Video},
     community::Community,
-    fonts, form,
+    fonts,
     friends::Friends,
     history::History,
     hub::Hub,
@@ -15,11 +15,11 @@ use couchmates_desktop::{
     requests::{self, Requests},
     room::Room,
     storage::Store,
-    toasts, transport,
+    toasts, tracks, transport,
     voice::Voice,
     work::Job,
 };
-use eframe::egui::{self, Color32, RichText, ScrollArea, Ui, UiBuilder, vec2};
+use eframe::egui::{self, Color32, ScrollArea, Ui, UiBuilder};
 use std::time::Duration;
 
 mod bar;
@@ -31,13 +31,9 @@ mod login;
 #[cfg(any(test, windows))]
 mod media_keys;
 mod search;
+mod settings;
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
 mod updates;
-/// The settings pages, by the group they are listed under.
-const SETTINGS: [(&str, &[&str]); 2] = [
-    ("Account", &["Profile", "Password and devices", "Trackers"]),
-    ("This app", &["Appearance", "Playback", "Subtitles and audio", "Voice chat", "Friends", "About"]),
-];
 
 fn main() -> eframe::Result {
     couchmates_desktop::updater::mark_running();
@@ -72,7 +68,8 @@ enum Page {
     Requests,
     /// One catalog, by its row's title.
     Library(String),
-    /// One of `SETTINGS`.
+    Profile,
+    /// One of `settings::PAGES`, or no name for the list of them.
     Settings(&'static str),
 }
 
@@ -402,11 +399,9 @@ impl Desktop {
         if page == self.page {
             return;
         }
-        // The pages of Settings are one stop on the way back.
-        let within = matches!((&page, &self.page), (Page::Settings(_), Page::Settings(_)));
         if page == Page::Home {
             self.trail.clear();
-        } else if !within {
+        } else {
             self.trail.push(self.page.clone());
             if self.trail.len() > 30 {
                 self.trail.remove(0);
@@ -508,88 +503,9 @@ impl Desktop {
         });
     }
 
-    /// The settings list beside the page it opened. Narrow windows put the
-    /// list above the page.
-    fn settings(&mut self, ui: &mut Ui, current: &'static str) {
-        const LIST: f32 = 210.;
-        let ctx = ui.ctx().clone();
-        let mut target: Option<&'static str> = None;
-        if ui.available_width() < 740. {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(4., 4.);
-                for page in SETTINGS.iter().flat_map(|(_, pages)| *pages) {
-                    let font = egui::FontId::proportional(15.);
-                    let text = ui.painter().layout_no_wrap((*page).into(), font, Color32::WHITE);
-                    if form::entry(ui, page, current == *page, text.size().x + 24.) {
-                        target = Some(*page);
-                    }
-                }
-            });
-            ui.add_space(20.);
-            self.settings_page(ui, current);
-        } else {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(LIST);
-                    ui.spacing_mut().item_spacing.y = 2.;
-                    for (group, pages) in SETTINGS {
-                        ui.add_space(8.);
-                        ui.horizontal(|ui| {
-                            ui.add_space(12.);
-                            ui.label(RichText::new(group).size(13.5).color(palette::FAINT));
-                        });
-                        ui.add_space(4.);
-                        for page in pages {
-                            if form::entry(ui, page, current == *page, LIST) {
-                                target = Some(*page);
-                            }
-                        }
-                        ui.add_space(14.);
-                    }
-                    if form::entry(ui, "Sign out", false, LIST) {
-                        target = Some("Sign out");
-                    }
-                });
-                ui.add_space(44.);
-                ui.vertical(|ui| {
-                    ui.set_max_width(ui.available_width().min(form::WIDTH));
-                    self.settings_page(ui, current);
-                });
-            });
-        }
-        if let Some(page) = target {
-            if page == "Sign out" {
-                self.logout(&ctx, false);
-            } else {
-                self.go(&ctx, Page::Settings(page));
-            }
-        }
-    }
-
-    fn settings_page(&mut self, ui: &mut Ui, page: &'static str) {
-        let (hub, _) = self.session.as_ref().unwrap();
-        if SETTINGS[0].1.contains(&page) {
-            self.community.show(ui, hub, page);
-            return;
-        }
-        form::title(ui, page);
-        ui.add_space(8.);
-        ui.spacing_mut().item_spacing.y = 0.;
-        let mut changed = false;
-        #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-        if page == "About" {
-            changed = self.updates.settings(ui, &mut self.preferences.auto_update);
-        }
-        changed |= self.preferences.show(ui, page);
-        if changed {
-            self.restyle(ui.ctx());
-            self.persist();
-        }
-    }
-
     fn play(&mut self, item: Item, video: Video, videos: Vec<Video>, choice: &Choice, resume: Option<f64>) {
         self.stop();
-        match Player::open_stream(&choice.stream) {
+        match Player::open_stream(&choice.stream, self.preferences.hardware) {
             Ok(mut player) => {
                 let mut prefs = self.preferences.clone();
                 prefs.normalize();
@@ -597,7 +513,7 @@ impl Desktop {
                 if prefs.smooth_motion {
                     player.smooth_motion(true);
                 }
-                player.preferences(&prefs.audio, &prefs.subtitles, prefs.scale as f64 / 100.);
+                player.start_with(tracks::Wishes::new(&prefs), f64::from(prefs.scale) / 100.);
                 player.choose_tracks(choice.audio, choice.subtitle);
                 let tracking =
                     report_for(&item, &video).map(|report| track(self.session.as_ref().unwrap().0.clone(), report));
@@ -690,15 +606,19 @@ impl Desktop {
             .flatten()
             .map(|pair| pair[1].clone());
         p.overlay.next = next.is_some();
+        p.overlay.party = self.room.badge();
+        let detail =
+            if p.item.kind == "series" { episode_label(&p.video) } else { p.item.year.clone().unwrap_or_default() };
         let stop = transport::show(
             ui,
             &mut p.player,
             &mut p.overlay,
-            &mut self.preferences.autoplay,
-            &p.video.title,
+            &mut self.preferences,
+            (&p.item.name, &detail),
             &self.session.as_ref().unwrap().0,
             request,
         );
+        self.party_panel |= p.overlay.take_party();
         let manual_next = p.overlay.take_next();
         #[cfg(windows)]
         let manual_next = manual_next || key == Some(media_keys::Action::Next);
@@ -758,22 +678,7 @@ impl Desktop {
             p.last_save = std::time::Instant::now();
             self.persist();
         }
-        if self.room.code().is_some() {
-            egui::Area::new(egui::Id::unique("party-toggle")).anchor(egui::Align2::RIGHT_TOP, [-16., 16.]).show(
-                ui.ctx(),
-                |ui| {
-                    if ui.button("Watch party").clicked() {
-                        self.party_panel = !self.party_panel;
-                    }
-                },
-            );
-            if self.party_panel {
-                egui::Window::new("Watch together").open(&mut self.party_panel).show(ui.ctx(), |ui| {
-                    self.room.panel(ui, &self.session.as_ref().unwrap().1);
-                    self.voice.ui(ui);
-                });
-            }
-        }
+        self.party_sheet(ui.ctx());
     }
     /// The friends bubble, over every page and the player.
     fn bubble(&mut self, ctx: &egui::Context) {
@@ -951,11 +856,7 @@ impl Desktop {
 
     fn keys(&mut self, ui: &Ui) {
         // Escape closes what is open over the page before it leaves the page.
-        let over = egui::Popup::is_any_open(ui.ctx())
-            || self.drawer
-            || self.party_panel
-            || self.opening.is_some()
-            || self.requests.dialog_open();
+        let over = egui::Popup::is_any_open(ui.ctx()) || self.drawer || ui.memory(|m| m.top_modal_layer().is_some());
         let back = ui.input_mut(|i| {
             i.key_pressed(egui::Key::Escape) && !over
                 || i.pointer.button_clicked(egui::PointerButton::Extra1)
@@ -989,6 +890,12 @@ impl Desktop {
             return;
         }
 
+        match self.page.clone() {
+            Page::Profile => return self.profile(ui, screen),
+            Page::Settings(name) => return self.settings(ui, screen, name),
+            _ => {}
+        }
+
         self.top = if narrow { bar::NARROW_BAR } else { bar::BAR };
         let t = motion::appear(&ctx, ("visit", self.visit), 0.28);
         let gutter = palette::gutter(screen.width());
@@ -1015,15 +922,10 @@ impl Desktop {
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(gutter as i8, 0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     match page {
-                        Page::Settings(name) => {
-                            ui.add_space(12.);
-                            self.settings(ui, name);
-                            ui.add_space(40.);
-                        }
                         Page::Search => self.lay(ui, Self::search),
                         Page::MyList => self.lay(ui, Self::my_list),
                         Page::Library(_) => self.lay(ui, Self::catalog),
-                        Page::Home | Page::Requests => {}
+                        _ => {}
                     }
                 });
             });
@@ -1031,7 +933,7 @@ impl Desktop {
         }
 
         #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-        self.updates.banner(ui, screen.with_min_y(screen.top() + self.top), page == Page::Settings("About"));
+        self.updates.banner(ui, screen.with_min_y(screen.top() + self.top));
         let go = if narrow {
             self.narrow_bar(ui, screen);
             self.drawer(&ctx, screen)
@@ -1091,22 +993,29 @@ impl Desktop {
             }
             return;
         }
-        if self.party_panel {
-            let config = &self.session.as_ref().unwrap().1;
-            let closed = couchmates_desktop::sheet::show(ctx, "party", 640., |ui| {
+        self.party_sheet(ctx);
+    }
+
+    fn party_sheet(&mut self, ctx: &egui::Context) {
+        if !self.party_panel {
+            return;
+        }
+        let config = &self.session.as_ref().unwrap().1;
+        let closed = couchmates_desktop::sheet::show(ctx, "party", 568., |ui| {
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 self.room.panel(ui, config);
                 self.voice.ui(ui);
             });
-            if closed {
-                self.party_panel = false;
-            }
-        }
+        });
+        self.party_panel = !closed;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::vec2;
 
     #[tokio::test]
     async fn sign_in_frame_masks_password() {
@@ -1172,7 +1081,7 @@ mod tests {
         fonts::install(&ctx);
         design::theme(&ctx);
         for size in [vec2(600., 460.), vec2(1160., 740.)] {
-            for page in SETTINGS[1].1 {
+            for (page, ..) in settings::PAGES {
                 let mut app = Desktop { page: Page::Settings(page), ..Desktop::default() };
                 app.preferences.volume = 72;
                 app.preferences.remember_volume = false;
@@ -1197,8 +1106,9 @@ mod tests {
         let mut app = Desktop::default();
         let ctx = egui::Context::default();
         app.go(&ctx, Page::Library("Movies · New".into()));
-        app.go(&ctx, Page::Settings("Appearance"));
-        app.go(&ctx, Page::Settings("Playback"));
+        app.go(&ctx, Page::Settings(""));
+        app.go(&ctx, Page::Settings("Friends"));
+        app.back(&ctx);
         app.back(&ctx);
         assert_eq!(app.page, Page::Library("Movies · New".into()));
         app.back(&ctx);

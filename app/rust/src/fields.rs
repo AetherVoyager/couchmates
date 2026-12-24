@@ -62,7 +62,8 @@ impl<'a> Field<'a> {
             .frame(Frame::NONE)
             .desired_width(inner.width())
             .align(Align2::LEFT_CENTER);
-        let hit = ui.put(inner, edit);
+        // On its own, so what follows starts at the field's edge, not the text's.
+        let hit = ui.new_child(eframe::egui::UiBuilder::new().max_rect(inner)).put(inner, edit);
         ui.ctx().accesskit_node_builder(id, |node| node.set_label(self.name));
         // After the text, so Tab reaches the text first.
         if let Some(reveal) = self.reveal {

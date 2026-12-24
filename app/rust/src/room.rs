@@ -6,11 +6,17 @@ mod follow;
 mod relay_tests;
 mod transport;
 use crate::{
+    buttons, cards,
     catalog::{Item, Video},
+    fields::Field,
+    fonts, form, icons, palette,
     player::Player,
+    toasts,
 };
 use couchmates_core::api::AppConfig;
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use transport::{Clock, Event, Link};
@@ -145,6 +151,33 @@ fn target(snapshot: &Value, now: u64, duration: u64) -> (f64, bool, f64) {
     ((pos + elapsed).min(duration as f64) / 1000., !running, rate)
 }
 
+/// A room's code as people read it out: "K7M-Q2X".
+fn spaced(code: &str) -> String {
+    normalize(code).map_or_else(|| code.to_owned(), |c| format!("{}-{}", &c[..3], &c[3..]))
+}
+
+fn title(ui: &mut Ui, text: &str) {
+    let hit = ui.label(RichText::new(text).font(fonts::heading(22.)).color(Color32::WHITE));
+    hit.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
+}
+
+/// A button across the whole sheet.
+fn wide(ui: &mut Ui, icon: char, text: &str, enabled: bool) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), sense);
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    let lit = enabled && (hit.hovered() || hit.has_focus());
+    let fill = palette::accent().gamma_multiply(if enabled { 1. } else { 0.4 });
+    let ink = palette::on_accent();
+    let p = ui.painter();
+    p.rect_filled(r, palette::RADIUS, if lit { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill });
+    let words = p.layout_no_wrap(text.into(), fonts::semibold(14.), ink);
+    let left = r.center().x - (words.size().x + 26.) / 2.;
+    icons::paint(p, pos2(left + 9., r.center().y), 18., icon, ink);
+    p.galley(pos2(left + 26., r.center().y - words.size().y / 2.), words, ink);
+    hit.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 impl Room {
     pub fn code(&self) -> Option<&str> {
         self.snapshot["code"].as_str()
@@ -216,109 +249,157 @@ impl Room {
         }
     }
 
+    /// How many are in the room and its code, for the player's bar.
+    pub fn badge(&self) -> Option<String> {
+        let people = self.snapshot["participants"].as_array().map_or(1, Vec::len);
+        Some(format!("{people} · {}", spaced(self.code()?)))
+    }
+
+    /// Start or join a room. Once in one: its code, what plays and who is there.
     pub fn panel(&mut self, ui: &mut Ui, config: &AppConfig) {
-        const GOLD: Color32 = crate::palette::ACCENT;
-        ui.scope(|ui| {
-            ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
-            ui.heading("Watch together");
-            ui.add_space(8.);
-            if let Some(code) = self.code().and_then(normalize) {
-                let formatted = format!("{}-{}", &code[..3], &code[3..]);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&formatted).monospace().size(24.).color(GOLD));
-                    if ui.button("Copy code").clicked() {
-                        ui.ctx().copy_text(formatted);
-                    }
-                });
-                if self.reconnecting {
-                    ui.spinner();
-                    ui.label("Reconnecting…");
-                }
-                if let Some(media) = &self.media {
-                    ui.strong(&media.title);
-                    ui.label(match self.snapshot["phase"].as_str() {
-                        Some("waiting") => "Waiting for everyone",
-                        Some("playing") => "Playing",
-                        _ => "Paused",
-                    });
-                } else if self.host() {
-                    ui.label("Play a title to share it with everyone.");
-                } else {
-                    ui.label("Waiting for the host to choose a title.");
-                }
-                if self.mismatch && !self.accepted {
-                    ui.colored_label(GOLD, "Your version has a different duration.");
-                    if ui.button("Sync this version").clicked() {
-                        self.accepted = true;
-                    }
-                }
-                if self.unavailable {
-                    ui.label("Couldn’t find this version in your library.");
-                }
-                ui.separator();
-                if let Some(people) = self.snapshot["participants"].as_array() {
-                    for p in people {
-                        ui.horizontal(|ui| {
-                            ui.label(clean(p["name"].as_str().unwrap_or_default(), 32));
-                            if p["peerId"] == self.peer {
-                                ui.small("You");
-                            }
-                            if p["host"] == true {
-                                ui.colored_label(GOLD, "Host");
-                            }
-                            ui.weak(if p["connected"] == false {
-                                "Offline"
-                            } else {
-                                p["player"].as_str().unwrap_or("")
-                            });
-                        });
-                    }
-                }
-                if self.host() {
-                    let mut everyone = self.snapshot["control"] == "everyone";
-                    if ui.checkbox(&mut everyone, "Everyone can control playback").changed() {
-                        self.send(json!({"type":"setControl","mode":if everyone{"everyone"}else{"host"}}));
-                    }
-                    let mut locked = self.snapshot["locked"] == true;
-                    if ui.checkbox(&mut locked, "Lock room").changed() {
-                        self.send(json!({"type":"lock","locked":locked}));
-                    }
-                }
-                if ui.button("Leave room").clicked() {
-                    self.leave();
-                }
-            } else if self.link.is_some() {
-                ui.spinner();
-                ui.label("Connecting…");
-                if ui.button("Cancel").clicked() {
-                    self.leave();
-                }
-            } else {
-                ui.label("Start a room and share the code with friends.");
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Create room").strong().color(Color32::from_rgb(16, 19, 26)))
-                            .fill(GOLD)
-                            .corner_radius(0),
-                    )
-                    .clicked()
-                {
-                    self.begin(ui, config, false);
-                }
-                ui.add_space(10.);
-                ui.separator();
-                ui.label("Join with a room code");
-                let input = ui.add(egui::TextEdit::singleline(&mut self.typed).char_limit(32).hint_text("K7M-Q2X"));
-                if ui.button("Join room").clicked()
-                    || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    self.begin(ui, config, true);
-                }
-            }
-            if let Some(m) = self.message {
-                ui.colored_label(GOLD, m);
+        if self.code().is_some() {
+            self.inside(ui);
+        } else {
+            self.start(ui, config);
+        }
+    }
+
+    fn start(&mut self, ui: &mut Ui, config: &AppConfig) {
+        title(ui, "Watch together");
+        ui.add_space(6.);
+        let text =
+            "Start a room and share its code. Whatever you play is played for everyone, in sync, with voice chat.";
+        cards::paragraph(ui, text, fonts::body(14.), palette::MUTED, 0, 1.43);
+        ui.add_space(18.);
+        let busy = self.connecting();
+        if wide(ui, icons::ADD, "Start a room", !busy).clicked() {
+            self.begin(ui, config, false);
+        }
+        ui.add_space(18.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.;
+            let width = ui.available_width() - 108.;
+            let field = Field::new("Room code").hint("K7M-Q2X").limit(32).show(ui, &mut self.typed, width);
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let (r, hit) = ui.allocate_exact_size(vec2(96., 56.), Sense::click());
+            hit.widget_info(|| WidgetInfo::labeled(Role::Button, !busy, "Join"));
+            let fill = Color32::from_white_alpha(if hit.hovered() || hit.has_focus() { 20 } else { 0 });
+            ui.painter().rect(r, palette::RADIUS, fill, Stroke::new(1., palette::EDGE), StrokeKind::Inside);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "Join", fonts::semibold(14.), palette::accent());
+            if !busy && (enter || hit.on_hover_cursor(CursorIcon::PointingHand).clicked()) {
+                self.begin(ui, config, true);
             }
         });
+        if busy {
+            ui.add_space(16.);
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(18.).color(palette::accent()));
+                ui.label(RichText::new("Connecting…").color(palette::MUTED));
+                if buttons::text(ui, None, "Cancel", palette::accent()).clicked() {
+                    self.leave();
+                }
+            });
+        }
+        self.trouble(ui);
+    }
+
+    fn trouble(&self, ui: &mut Ui) {
+        if let Some(message) = self.message {
+            ui.add_space(12.);
+            cards::paragraph(ui, message, fonts::body(14.), palette::ERROR, 0, 1.43);
+        }
+    }
+
+    fn inside(&mut self, ui: &mut Ui) {
+        let host = self.host();
+        ui.horizontal(|ui| {
+            title(ui, "Watch party");
+            if host {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let words = ui.painter().layout_no_wrap("You're the host".into(), fonts::body(14.), Color32::WHITE);
+                    let (r, _) = ui.allocate_exact_size(vec2(words.size().x + 32., 32.), Sense::hover());
+                    ui.painter().rect_stroke(r, 8, Stroke::new(1., palette::EDGE), StrokeKind::Inside);
+                    ui.painter().galley(r.center() - words.size() / 2., words, Color32::WHITE);
+                });
+            }
+        });
+        ui.add_space(12.);
+        let code = spaced(self.code().unwrap_or_default());
+        let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 92.), Sense::click());
+        hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Copy the room code {code}")));
+        let fill = Color32::from_white_alpha(if hit.hovered() || hit.has_focus() { 20 } else { 0 });
+        ui.painter().rect(r, 12, fill, Stroke::new(1., palette::accent()), StrokeKind::Inside);
+        let mut format = egui::TextFormat::simple(fonts::heading(28.), Color32::WHITE);
+        format.extra_letter_spacing = 4.;
+        let words = ui.painter().layout_job(egui::text::LayoutJob::single_section(code.clone(), format));
+        ui.painter().galley(pos2(r.center().x - words.size().x / 2., r.top() + 16.), words, Color32::WHITE);
+        let at = pos2(r.center().x, r.bottom() - 16.);
+        let hint = "Click to copy, then send it to your friends";
+        ui.painter().text(at, Align2::CENTER_BOTTOM, hint, fonts::body(12.), Color32::WHITE);
+        if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            ui.ctx().copy_text(code);
+            toasts::success(ui.ctx(), "Room code copied");
+        }
+        ui.add_space(12.);
+        let playing = match &self.media {
+            _ if self.reconnecting => "Reconnecting…".to_owned(),
+            None if host => "Play something and everyone here will watch it with you.".into(),
+            None => "Waiting for the host to play something.".into(),
+            Some(_) if self.unavailable => "You don't have this one in your catalog.".into(),
+            Some(media) => match self.snapshot["phase"].as_str() {
+                Some("waiting") => format!("Waiting for everyone to load {}.", media.title),
+                Some("playing") => format!("Watching {} together.", media.title),
+                _ => format!("{} is paused.", media.title),
+            },
+        };
+        cards::paragraph(ui, &playing, fonts::body(14.), Color32::WHITE, 0, 1.43);
+        if self.mismatch && !self.accepted {
+            ui.add_space(12.);
+            let text = "Your copy is a different length from the room's. Play it anyway?";
+            cards::paragraph(ui, text, fonts::body(14.), palette::MUTED, 0, 1.43);
+            ui.add_space(8.);
+            self.accepted = buttons::filled(ui, None, "Play it").clicked();
+        }
+        ui.add_space(12.);
+        for person in self.snapshot["participants"].as_array().into_iter().flatten() {
+            let name = clean(person["name"].as_str().unwrap_or_default(), 32);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::hover());
+            form::face(ui.painter(), r.left_center() + vec2(20., 0.), 20., &name, None);
+            let shown = if person["peerId"] == self.peer { format!("{name} (you)") } else { name };
+            let away = person["connected"] == false;
+            let notes = [
+                (person["host"] == true).then_some("Host"),
+                away.then_some("Reconnecting…"),
+                person["player"].as_str().filter(|_| !away),
+            ];
+            let note = notes.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let p = ui.painter();
+            let most = r.width() - 56.;
+            let title = cards::lines(p, &shown, fonts::body(16.), Color32::WHITE, most, 1, 0.);
+            let note = cards::lines(p, &note, fonts::body(14.), palette::MUTED, most, 1, 0.);
+            let top = r.center().y - (title.size().y + note.size().y) / 2.;
+            let below = top + title.size().y;
+            p.galley(pos2(r.left() + 56., top), title, Color32::WHITE);
+            p.galley(pos2(r.left() + 56., below), note, Color32::WHITE);
+        }
+        if host {
+            let mut everyone = self.snapshot["control"] == "everyone";
+            if form::switch(ui, "Everyone can control playback", "", &mut everyone) {
+                self.send(json!({"type":"setControl","mode":if everyone{"everyone"}else{"host"}}));
+            }
+            let mut locked = self.snapshot["locked"] == true;
+            if form::switch(ui, "Lock the room", "Nobody new can join.", &mut locked) {
+                self.send(json!({"type":"lock","locked":locked}));
+            }
+        }
+        self.trouble(ui);
+        ui.add_space(12.);
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
+        ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1., palette::OUTLINE));
+        ui.add_space(12.);
+        if buttons::text(ui, Some(icons::LOGOUT), "Leave", palette::accent()).clicked() {
+            self.leave();
+        }
     }
 
     fn receive(&mut self) -> Option<RoomMedia> {

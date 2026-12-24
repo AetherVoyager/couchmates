@@ -3,6 +3,7 @@ pub mod buttons;
 pub mod cards;
 pub mod catalog;
 pub mod community;
+pub mod dialog;
 pub mod fields;
 pub mod fonts;
 pub mod form;

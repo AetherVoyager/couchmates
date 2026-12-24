@@ -1,7 +1,9 @@
 //! Read-only import from the bundled shared_preferences_windows plugin. Its
 //! JSON includes credentials and watch history. Deserialize only known fields,
 //! never show parser errors or copy the raw file, and leave its .tmp file alone.
-use super::{Preferences, Ui, egui, form};
+use super::{Preferences, Subtitles};
+use crate::{buttons, form::Tile, palette};
+use eframe::egui::{self, Ui};
 use serde::Deserialize;
 use std::{env, fs::File, io::Read, path::Path};
 
@@ -42,6 +44,22 @@ struct Flutter {
     bubble_in_player: Option<bool>,
     #[serde(rename = "flutter.s.social.share_activity")]
     share_activity: Option<bool>,
+    #[serde(rename = "flutter.s.appearance.accent")]
+    accent: Option<u32>,
+    #[serde(rename = "flutter.s.appearance.theme")]
+    theme: Option<String>,
+    #[serde(rename = "flutter.s.playback.subtitle_mode")]
+    show_subtitles: Option<Subtitles>,
+    #[serde(rename = "flutter.s.playback.hardware_decoding")]
+    hardware: Option<bool>,
+    #[serde(rename = "flutter.s.controls.seek_back")]
+    skip_back: Option<u8>,
+    #[serde(rename = "flutter.s.controls.seek_forward")]
+    skip_forward: Option<u8>,
+    #[serde(rename = "flutter.s.controls.hide_after")]
+    hide_after: Option<u8>,
+    #[serde(rename = "flutter.s.controls.double_click_fullscreen")]
+    double_click: Option<bool>,
 }
 
 fn languages(value: &str) -> Result<String, &'static str> {
@@ -97,6 +115,16 @@ fn read(path: &Path, current: &Preferences) -> Result<Preferences, &'static str>
     next.show_bubble = f.show_bubble.unwrap_or(current.show_bubble);
     next.bubble_in_player = f.bubble_in_player.unwrap_or(current.bubble_in_player);
     next.share_activity = f.share_activity.unwrap_or(current.share_activity);
+    // Flutter keeps the accent with its opacity in the highest byte.
+    let accent = f.accent.map(|c| c & 0xFF_FFFF).filter(|c| palette::ACCENTS.iter().any(|a| a.1 == *c));
+    next.accent = accent.unwrap_or(current.accent);
+    next.black = f.theme.map_or(current.black, |t| t == "black");
+    next.show_subtitles = f.show_subtitles.unwrap_or(current.show_subtitles);
+    next.hardware = f.hardware.unwrap_or(current.hardware);
+    next.skip_back = f.skip_back.unwrap_or(current.skip_back);
+    next.skip_forward = f.skip_forward.unwrap_or(current.skip_forward);
+    next.hide_after = f.hide_after.unwrap_or(current.hide_after);
+    next.double_click = f.double_click.unwrap_or(current.double_click);
     next.scale = f.scale.unwrap_or(current.scale);
     next.remember_volume = f.remember_volume.unwrap_or(current.remember_volume);
     let remembered = f.last.filter(|v| next.remember_volume && *v >= 0).map(|v| v as u8);
@@ -127,8 +155,8 @@ pub(super) fn show(ui: &mut Ui, current: &mut Preferences) {
     let id = egui::Id::unique("flutter-import-status");
     let status = ui.ctx().data(|d| d.get_temp::<&'static str>(id));
     let note = status.unwrap_or("Brings over your choices from the older Couchmates app on this PC.");
-    form::row(ui, "Copy settings from the older app", note, |ui| {
-        if form::button(ui, "Copy") {
+    Tile::new("Copy settings from the older app").note(note).with(ui, 90., |ui| {
+        if buttons::outlined(ui, None, "Copy").clicked() {
             let status = import(current).unwrap_or_else(|message| message);
             ui.ctx().data_mut(|d| d.insert_temp(id, status));
         }
@@ -147,7 +175,8 @@ mod tests {
           "flutter.s.playback.audio_languages":"EN, ml","flutter.s.playback.subtitle_languages":"FR ja",
           "flutter.s.voice.duck":25,"flutter.token":"SECRET","flutter.s.progress":"SECRET",
           "flutter.s.playback.subtitle_size":120,"flutter.s.voice.join_muted":false,
-          "flutter.s.social.share_activity":false}"#;
+          "flutter.s.social.share_activity":false,
+          "flutter.s.appearance.accent":4293200148,"flutter.s.playback.subtitle_mode":"always"}"#;
         let current = Preferences { backdrops: false, ..Default::default() };
         let mut file = File::create_new(&path).unwrap();
         file.write_all(fixture).unwrap();
@@ -156,6 +185,7 @@ mod tests {
         assert!(!serde_json::to_string(&next).unwrap().contains("SECRET"));
         assert!(!next.backdrops && !next.resume && !next.autoplay);
         assert!(next.show_bubble && !next.share_activity);
+        assert_eq!((next.accent, next.show_subtitles, next.skip_forward), (0xE50914, Subtitles::Always, 30));
         assert_eq!((next.poster_width, next.volume, next.scale, next.duck), (190, 0, 120, 25));
         assert_eq!((&*next.audio, &*next.subtitles), ("en,ml", "fr,ja"));
         std::fs::write(&path,br#"{"flutter.s.playback.volume":25,"flutter.s.playback.remember_volume":false,"flutter.s.playback.last_volume":95}"#).unwrap();

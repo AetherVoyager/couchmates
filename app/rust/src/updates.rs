@@ -32,8 +32,8 @@ impl Updates {
     }
 
     /// A strip at the top of `page` when a new version waits.
-    pub fn banner(&mut self, ui: &mut egui::Ui, page: egui::Rect, settings: bool) {
-        if self.dismissed || settings {
+    pub fn banner(&mut self, ui: &mut egui::Ui, page: egui::Rect) {
+        if self.dismissed {
             return;
         }
         let (text, link) = match self.updater.status() {
@@ -82,25 +82,28 @@ impl Updates {
             Status::Failed(message) => message.to_string(),
         };
         let mut check = false;
-        form::row(ui, &format!("Couchmates {VERSION}"), &note, |ui| match &status {
+        let title = format!("Couchmates {VERSION}");
+        let note = if note.is_empty() { "Not checked yet" } else { &note };
+        let row = form::Tile::new(&title).icon(icons::SYSTEM_UPDATE_ALT).note(note);
+        row.with(ui, 150., |ui| match &status {
             Status::Available { page, .. } => {
-                if form::primary(ui, "Download", true) {
+                if buttons::filled(ui, None, "Download").clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(page));
                 }
             }
             Status::Ready { .. } => {
-                if form::primary(ui, "Restart to update", true) {
+                if buttons::filled(ui, None, "Restart to update").clicked() {
                     self.restart(ui.ctx());
                 }
             }
             _ => {
-                check = ui.add_enabled_ui(!busy, |ui| form::button(ui, "Check for updates")).inner;
+                check = ui.add_enabled_ui(!busy, |ui| buttons::outlined(ui, None, "Check now")).inner.clicked();
             }
         });
         let changed = form::switch(
             ui,
             "Update automatically",
-            "Downloads in the background and installs when you close the app.",
+            "Downloads in the background and installs when you close the app",
             automatic,
         );
         if *automatic && (check || changed) {

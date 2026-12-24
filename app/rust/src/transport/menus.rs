@@ -3,8 +3,8 @@
 use super::*;
 use crate::{languages, player::Entry};
 
-const ROW: f32 = 40.;
-const WIDTH: f32 = 340.;
+const ROW: f32 = 48.;
+const WIDTH: f32 = 384.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Menu {
@@ -30,7 +30,7 @@ impl Menu {
             Self::SubtitleLook => "Subtitle timing and size",
             Self::Audio => "Audio",
             Self::AudioTiming => "Audio timing",
-            Self::Settings => "Settings",
+            Self::Settings => "Playback settings",
             Self::Speed => "Speed",
             Self::Picture => "Picture",
             Self::Sleep => "Sleep timer",
@@ -43,7 +43,7 @@ impl Menu {
     /// The page its back arrow returns to.
     fn parent(self) -> Option<Self> {
         match self {
-            Self::Subtitles | Self::Audio | Self::Settings => None,
+            Self::Subtitles | Self::Audio | Self::Settings | Self::Chapters => None,
             Self::FindSubtitles | Self::SubtitleLook => Some(Self::Subtitles),
             Self::AudioTiming => Some(Self::Audio),
             _ => Some(Self::Settings),
@@ -77,33 +77,37 @@ pub(crate) fn row(ui: &mut Ui, label: &str, mark: Mark) -> bool {
         }
     });
     let p = ui.painter().clone();
+    if matches!(mark, Mark::Choice(true)) {
+        p.rect_filled(r, 0, palette::accent().gamma_multiply(0.12));
+    }
     if response.hovered() || response.has_focus() {
-        p.rect_filled(r, palette::RADIUS, palette::RAISED);
+        p.rect_filled(r, 0, Color32::from_white_alpha(20));
     }
     let y = r.center().y;
-    let line = |a: egui::Pos2, b: egui::Pos2, color| p.line_segment([a, b], (2., color));
-    let (mut left, mut right, mut color) = (r.left() + 12., r.right() - 12., WHITE);
+    let (left, mut right, mut color) = (r.left() + 20., r.right() - 20., WHITE);
     let mut note = "";
     match mark {
         Mark::Choice(on) => {
             if on {
-                color = GOLD;
-                line(pos2(left, y), pos2(left + 4., y + 5.), GOLD);
-                line(pos2(left + 4., y + 5.), pos2(left + 13., y - 5.), GOLD);
+                color = palette::accent();
+                icons::paint(&p, pos2(right - 12., y), 24., icons::CHECK, color);
             }
-            left += 26.;
+            right -= 32.;
         }
         Mark::Page(value) => {
-            line(pos2(right - 6., y - 5.), pos2(right - 1., y), palette::MUTED);
-            line(pos2(right - 1., y), pos2(right - 6., y + 5.), palette::MUTED);
-            right -= 16.;
+            icons::paint(&p, pos2(right - 12., y), 24., icons::CHEVRON_RIGHT, palette::MUTED);
+            right -= 28.;
             note = value;
         }
         Mark::Switch(on) => {
-            let track = Rect::from_min_max(pos2(right - 36., y - 10.), pos2(right, y + 10.));
-            p.rect_filled(track, 10, if on { GOLD } else { palette::FAINT });
-            p.circle_filled(pos2(if on { right - 10. } else { right - 26. }, y), 7., WHITE);
-            right -= 46.;
+            let track = Rect::from_min_max(pos2(right - 44., y - 13.), pos2(right, y + 13.));
+            let fill = if on { palette::accent() } else { palette::TOOLTIP };
+            let edge = if on { palette::accent() } else { palette::FAINT };
+            p.rect(track, 13, fill, Stroke::new(2., edge), egui::StrokeKind::Inside);
+            let (x, size, ink) =
+                if on { (right - 13., 10., palette::on_accent()) } else { (right - 31., 7., palette::MUTED) };
+            p.circle_filled(pos2(x, y), size, ink);
+            right -= 54.;
         }
         Mark::Act(value) => note = value,
     }
@@ -113,14 +117,16 @@ pub(crate) fn row(ui: &mut Ui, label: &str, mark: Mark) -> bool {
         p.layout_job(job)
     };
     if !note.is_empty() {
-        let galley = text(note, 14., palette::MUTED, (right - left) * 0.55);
+        let galley = text(note, 14., palette::accent(), (right - left) * 0.55);
         right -= galley.size().x;
         p.galley(pos2(right, y - galley.size().y / 2.), galley, WHITE);
         right -= 10.;
     }
-    let galley = text(label, 15., color, right - left);
+    let galley = text(label, 16., color, right - left);
     let cut = galley.elided;
     p.galley(pos2(left, y - galley.size().y / 2.), galley, WHITE);
+    p.hline(egui::Rangef::new(r.left() + 16., r.right() - 16.), r.bottom(), Stroke::new(1., palette::OUTLINE));
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let clicked = response.clicked();
     if cut {
         response.on_hover_text(label);
@@ -133,16 +139,16 @@ fn step(ui: &mut Ui, name: &str, value: &str, buttons: [&str; 2], changed: bool)
     let mut result = None;
     ui.add_space(8.);
     ui.horizontal(|ui| {
-        ui.add_space(12.);
+        ui.add_space(20.);
         ui.label(RichText::new(name).color(WHITE));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(12.);
-            ui.label(RichText::new(value).color(if changed { GOLD } else { palette::MUTED }));
+            ui.add_space(20.);
+            ui.label(RichText::new(value).color(if changed { palette::accent() } else { palette::MUTED }));
         });
     });
     ui.add_space(4.);
     ui.horizontal(|ui| {
-        ui.add_space(12.);
+        ui.add_space(20.);
         for (label, way) in [(buttons[0], -1), (buttons[1], 1)] {
             if ui.add(Button::new(label).min_size(vec2(104., 34.))).clicked() {
                 result = Some(way);
@@ -163,7 +169,7 @@ fn stepped(value: f64, way: i32, by: f64, range: std::ops::RangeInclusive<f64>, 
 
 fn hint(ui: &mut Ui, text: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.add_space(12.);
+        ui.add_space(20.);
         ui.label(RichText::new(text).size(13.5).color(palette::MUTED));
     });
 }
@@ -230,46 +236,47 @@ pub(super) fn show(
     area: Rect,
     hub: &Hub,
     request: &SubtitleSearchRequest,
-    autoplay: &mut bool,
+    prefs: &mut Preferences,
 ) {
     let Some(which) = state.menu else { return };
     let height = (area.height() - 230.).max(150.);
     egui::Area::new(egui::Id::unique(("player-menu", which as u8)))
         .order(egui::Order::Foreground)
         .pivot(Align2::RIGHT_BOTTOM)
-        .fixed_pos(pos2(area.right() - 18., area.bottom() - 104.))
+        .fixed_pos(area.right_bottom() - vec2(24., 72.))
         .constrain_to(area)
         .show(ui.ctx(), |menu| {
             menu.set_style(ui.style().clone());
             // Buttons and fields must stand out from the menu's own card.
             menu.visuals_mut().widgets.inactive.weak_bg_fill = palette::RAISED;
             egui::Frame::NONE
-                .fill(palette::CARD)
+                .fill(palette::PANEL)
                 .stroke((1., palette::OUTLINE))
-                .corner_radius(palette::RADIUS + 4)
-                .inner_margin(8)
+                .corner_radius(18)
+                .inner_margin(egui::Margin { bottom: 8, ..Default::default() })
                 .show(menu, |ui| {
-                    ui.set_width(WIDTH);
+                    ui.set_width(WIDTH.min(area.width() - 32.));
                     ui.spacing_mut().item_spacing = vec2(6., 0.);
-                    let header = egui::Layout::left_to_right(egui::Align::Center);
-                    ui.allocate_ui_with_layout(vec2(WIDTH, 42.), header, |ui| {
-                        if let Some(parent) = which.parent() {
-                            if Icon::Previous.button(ui, false, &mut state.focused) {
-                                state.menu = Some(parent);
-                            }
-                        } else {
-                            ui.add_space(12.);
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::hover());
+                    let layout = egui::Layout::left_to_right(egui::Align::Center);
+                    let inside = r.shrink2(vec2(8., 0.));
+                    let mut head = ui.new_child(UiBuilder::new().max_rect(inside).layout(layout));
+                    if let Some(parent) = which.parent() {
+                        if tool(&mut head, state, icons::ARROW_BACK, "Back") {
+                            state.menu = Some(parent);
                         }
-                        ui.label(RichText::new(which.title()).size(18.).strong().color(WHITE));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if Icon::Close.button(ui, false, &mut state.focused) {
-                                state.menu = None;
-                            }
-                        });
-                    });
-                    ui.add_space(4.);
+                    } else {
+                        head.add_space(12.);
+                    }
+                    head.label(RichText::new(which.title()).font(fonts::heading(20.)).color(WHITE));
+                    let layout = egui::Layout::right_to_left(egui::Align::Center);
+                    let mut end = ui.new_child(UiBuilder::new().max_rect(inside).layout(layout));
+                    if tool(&mut end, state, icons::CLOSE, "Close") {
+                        state.menu = None;
+                    }
+                    ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1., palette::OUTLINE));
                     egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
-                        page(ui, which, p, state, hub, request, autoplay);
+                        page(ui, which, p, state, hub, request, prefs);
                     });
                 });
         });
@@ -282,7 +289,7 @@ fn page(
     state: &mut Overlay,
     hub: &Hub,
     request: &SubtitleSearchRequest,
-    autoplay: &mut bool,
+    prefs: &mut Preferences,
 ) {
     match which {
         Menu::Subtitles => {
@@ -299,7 +306,6 @@ fn page(
                     state.menu = None;
                 }
             }
-            ui.separator();
             if row(ui, "Find more online", Mark::Page("")) {
                 state.menu = Some(Menu::FindSubtitles);
             }
@@ -336,7 +342,6 @@ fn page(
                     state.menu = None;
                 }
             }
-            ui.separator();
             if row(ui, "Timing", Mark::Page(&timing(p.controls.audio_delay))) {
                 state.menu = Some(Menu::AudioTiming);
             }
@@ -353,27 +358,28 @@ fn page(
             let picture = if p.controls.fill > 0. { "Fill screen" } else { "Whole picture" };
             for (label, value, page) in [
                 ("Speed", speed_name(p.speed()).as_str(), Menu::Speed),
+                ("Subtitle timing and size", "", Menu::SubtitleLook),
+                ("Audio timing", "", Menu::AudioTiming),
                 ("Picture", picture, Menu::Picture),
-                ("Chapters", "", Menu::Chapters),
                 ("Play sound on", device.map_or("Default", device_name), Menu::Output),
                 ("Sleep timer", left.as_deref().unwrap_or("Off"), Menu::Sleep),
             ] {
-                if page == Menu::Chapters && p.controls.chapters.is_empty() {
-                    continue;
-                }
                 if row(ui, label, Mark::Page(value)) {
                     state.menu = Some(page);
                 }
             }
-            if state.next && row(ui, "Autoplay next episode", Mark::Switch(*autoplay)) {
-                *autoplay = !*autoplay;
+            if row(ui, "Play the next episode", Mark::Switch(prefs.autoplay)) {
+                prefs.autoplay = !prefs.autoplay;
+            }
+            if row(ui, "Remember the volume", Mark::Switch(prefs.remember_volume)) {
+                prefs.remember_volume = !prefs.remember_volume;
             }
             if row(ui, "Advanced", Mark::Page("")) {
                 state.menu = Some(Menu::Advanced);
             }
         }
         Menu::Speed => {
-            for speed in [0.5, 0.75, 1., 1.25, 1.5, 2.] {
+            for speed in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.] {
                 if row(ui, &speed_name(speed), Mark::Choice((p.speed() - speed).abs() < 0.001)) {
                     p.set_speed(speed);
                     state.menu = which.parent();

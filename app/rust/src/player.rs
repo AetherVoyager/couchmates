@@ -2,7 +2,10 @@
 //! The interface uses seconds throughout. Poll finished() even while paused
 //! so that the native event queue is drained on window close.
 mod graphics;
-use crate::catalog::{Stream, StreamHeaders};
+use crate::{
+    catalog::{Stream, StreamHeaders},
+    tracks::{Known, Text, Wishes},
+};
 pub use graphics::{install_graphics, shutdown_graphics};
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
@@ -280,6 +283,10 @@ pub struct Player {
     api: &'static Api,
     handle: NonNull<c_void>,
     playback: Playback,
+    /// What the settings ask for, until the file's tracks are known.
+    wishes: Option<Wishes>,
+    /// The audio and the subtitles were picked by hand.
+    picked: (bool, bool),
 }
 
 impl Player {
@@ -287,8 +294,13 @@ impl Player {
         Self::open_with_headers(url, &StreamHeaders::default())
     }
 
-    pub fn open_stream(stream: &Stream) -> Result<Self, String> {
-        Self::open_with_headers(&stream.url, &stream.headers)
+    /// `hardware` decodes on the graphics card where that is safe.
+    pub fn open_stream(stream: &Stream, hardware: bool) -> Result<Self, String> {
+        let mut player = Self::open_with_headers(&stream.url, &stream.headers)?;
+        if !hardware {
+            player.set(c"hwdec", "no");
+        }
+        Ok(player)
     }
 
     fn open_with_headers(url: &str, headers: &StreamHeaders) -> Result<Self, String> {
@@ -317,6 +329,8 @@ impl Player {
             api,
             handle,
             playback: Playback::default(),
+            wishes: None,
+            picked: (false, false),
             renderer: None,
             target,
             pixels: Vec::new(),
@@ -508,20 +522,21 @@ impl Player {
         self.send(0, &[c"cycle", c"mute"]);
     }
 
-    pub fn preferences(&mut self, audio: &str, sub: &str, scale: f64) {
-        if !audio.trim().is_empty() {
-            self.set(c"alang", audio);
-        }
-        if !sub.trim().is_empty() {
-            self.set(c"slang", sub);
-        }
+    /// The tracks to choose once the file is open, and the subtitles' size.
+    pub fn start_with(&mut self, wishes: Wishes, scale: f64) {
+        self.wishes = Some(wishes);
         if scale.is_finite() {
             self.set(c"sub-scale", scale.clamp(0.5, 2.5));
         }
     }
 
     /// Start with these tracks, counted from 1 in the file. Subtitle 0 is none.
+    /// Without either, the settings decide.
     pub fn choose_tracks(&mut self, audio: Option<u32>, subtitle: Option<u32>) {
+        if audio.is_some() && subtitle.is_some() {
+            self.wishes = None;
+        }
+        self.picked = (audio.is_some(), subtitle.is_some());
         if let Some(track) = audio {
             self.set(c"aid", track);
         }
@@ -529,6 +544,38 @@ impl Player {
             Some(0) => self.set(c"sid", "no"),
             Some(track) => self.set(c"sid", track),
             None => {}
+        }
+    }
+
+    /// Follow the settings as soon as the file's tracks are known.
+    fn follow_wishes(&mut self) {
+        let of = |kind: &str| self.controls.tracks.iter().filter(|t| t.kind == kind).collect::<Vec<_>>();
+        let (sounds, texts) = (of("audio"), of("sub"));
+        if sounds.is_empty() && texts.is_empty() {
+            return;
+        }
+        let Some(wishes) = self.wishes.take() else { return };
+        let known = |list: &[&Entry]| {
+            let reduce = |t: &&Entry| (t.id, t.lang.clone(), t.forced);
+            list.iter().map(reduce).collect::<Vec<_>>()
+        };
+        fn borrow(list: &[(i64, String, bool)]) -> Vec<Known<'_>> {
+            list.iter().map(|(number, language, forced)| Known { number: *number, language, forced: *forced }).collect()
+        }
+        let playing = sounds.iter().find(|t| t.selected).or(sounds.first()).map(|t| t.id);
+        let (sounds, texts) = (known(&sounds), known(&texts));
+        let wanted = wishes.sound(&borrow(&sounds)).filter(|_| !self.picked.0);
+        if let Some(number) = wanted {
+            self.set(c"aid", number);
+        }
+        if self.picked.1 {
+            return;
+        }
+        let heard = sounds.iter().find(|t| Some(t.0) == wanted.or(playing)).map_or("", |t| &t.1);
+        match wishes.text(&borrow(&texts), heard) {
+            Text::Track(number) => self.set(c"sid", number),
+            Text::None => self.set(c"sid", "no"),
+            Text::Own => {}
         }
     }
 
@@ -694,7 +741,10 @@ impl Player {
                             let list = entries(&*property.data.cast::<Node>());
                             match event.userdata {
                                 AUDIO_DEVICES => self.controls.audio_devices = list,
-                                TRACKS => self.controls.tracks = list,
+                                TRACKS => {
+                                    self.controls.tracks = list;
+                                    self.follow_wishes();
+                                }
                                 CHAPTERS => self.controls.chapters = list,
                                 _ => {}
                             }

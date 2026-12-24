@@ -1,6 +1,9 @@
 //! What a file's video, audio and subtitle tracks are called, and which ones
 //! the player starts with. After the Flutter app's media_tracks.dart.
-use crate::languages;
+use crate::{
+    languages,
+    preferences::{Preferences, Subtitles},
+};
 use couchmates_core::api::FileTrack;
 
 /// "Malayalam", or the track's own name or number when it has no language.
@@ -61,19 +64,99 @@ pub fn resolution(video: &FileTrack) -> String {
     }
 }
 
-/// The audio and subtitle tracks that play unless others are picked. The
-/// languages are the user's, in order, such as "en,ml". 0 is no subtitles.
-pub fn expected(tracks: &[FileTrack], audio: &str, subtitles: &str) -> (Option<u32>, u32) {
+/// What the settings say about tracks: languages in order, such as "en,ml",
+/// and when subtitles come on.
+#[derive(Clone, Default)]
+pub struct Wishes {
+    audio: Vec<String>,
+    subtitles: Vec<String>,
+    show: Subtitles,
+}
+
+/// A track reduced to what choosing needs. `number` counts from 1 in the file.
+pub struct Known<'a> {
+    pub number: i64,
+    pub language: &'a str,
+    pub forced: bool,
+}
+
+/// What to do about subtitles.
+#[derive(Debug, PartialEq)]
+pub enum Text {
+    /// Leave the file's own choice.
+    Own,
+    None,
+    Track(i64),
+}
+
+impl Wishes {
+    pub fn new(preferences: &Preferences) -> Self {
+        let split = |codes: &str| codes.split(',').filter(|c| !c.trim().is_empty()).map(languages::short).collect();
+        Self {
+            audio: split(&preferences.audio),
+            subtitles: split(&preferences.subtitles),
+            show: preferences.show_subtitles,
+        }
+    }
+
+    /// The first audio track in the earliest preferred language.
+    pub fn sound(&self, tracks: &[Known]) -> Option<i64> {
+        let spoken = |code: &String| tracks.iter().find(|t| languages::short(t.language) == *code);
+        self.audio.iter().find_map(spoken).map(|t| t.number)
+    }
+
+    /// The subtitles for the language that will be heard.
+    pub fn text(&self, tracks: &[Known], heard: &str) -> Text {
+        if self.show == Subtitles::Off {
+            return Text::None;
+        }
+        if tracks.is_empty() {
+            return Text::Own;
+        }
+        let wanted = if self.subtitles.is_empty() { &self.audio } else { &self.subtitles };
+        // Full subtitles before the ones that only cover foreign speech.
+        let of = |code: &String| {
+            let mut found: Vec<_> = tracks.iter().filter(|t| languages::short(t.language) == *code).collect();
+            found.sort_by_key(|t| t.forced);
+            found.first().map(|t| t.number)
+        };
+        let best = wanted.iter().find_map(of).map_or(Text::Own, Text::Track);
+        if self.show == Subtitles::Always {
+            return best;
+        }
+        let heard = languages::short(heard);
+        let any = !self.audio.is_empty() || !self.subtitles.is_empty();
+        if any && !heard.is_empty() && !self.audio.contains(&heard) && !self.subtitles.contains(&heard) {
+            return best;
+        }
+        // The audio is understood, so only what covers its foreign speech.
+        let forced = tracks.iter().find(|t| t.forced && (heard.is_empty() || languages::short(t.language) == heard));
+        forced.map_or(Text::None, |t| Text::Track(t.number))
+    }
+}
+
+/// The audio and subtitle tracks that play unless others are picked, for the
+/// title page. 0 is no subtitles.
+pub fn expected<'a>(tracks: &'a [FileTrack], wishes: &Wishes) -> (Option<u32>, u32) {
     let of = |kind: &'static str| tracks.iter().filter(move |t| t.kind == kind);
-    let spoken = |t: &FileTrack, code: &str| {
-        t.language.as_deref().is_some_and(|l| !l.is_empty() && languages::short(l) == languages::short(code))
+    let known = |kind| {
+        let language = |t: &'a FileTrack| t.language.as_deref().unwrap_or_default();
+        of(kind)
+            .map(|t| Known { number: i64::from(t.index), language: language(t), forced: t.forced })
+            .collect::<Vec<_>>()
     };
-    let wanted = |kind, codes: &str| {
-        codes.split(',').filter(|c| !c.trim().is_empty()).find_map(|code| of(kind).find(|t| spoken(t, code)))
+    let sound = wishes
+        .sound(&known("audio"))
+        .and_then(|n| of("audio").find(|t| i64::from(t.index) == n))
+        .or_else(|| of("audio").find(|t| t.default))
+        .or_else(|| of("audio").next());
+    let heard = sound.and_then(|t| t.language.as_deref()).unwrap_or_default();
+    let text = match wishes.text(&known("subtitle"), heard) {
+        Text::Track(n) => n as u32,
+        Text::None => 0,
+        Text::Own => of("subtitle").find(|t| t.default && !t.forced).map_or(0, |t| t.index),
     };
-    let sound = wanted("audio", audio).or_else(|| of("audio").find(|t| t.default)).or_else(|| of("audio").next());
-    let text = wanted("subtitle", subtitles).or_else(|| of("subtitle").find(|t| t.default && !t.forced));
-    (sound.map(|t| t.index), text.map_or(0, |t| t.index))
+    (sound.map(|t| t.index), text)
 }
 
 #[cfg(test)]
@@ -96,7 +179,17 @@ mod tests {
         list[1].channels = Some(6);
         assert_eq!(describe(&list[1]), "Malayalam · E-AC3 · 5.1");
         assert_eq!(name(&list[2]), "Subtitles 1");
-        assert_eq!(expected(&list, "ml,en", "en"), (Some(2), 2));
-        assert_eq!(expected(&list, "", ""), (Some(1), 0));
+        let wishes = |audio: &str, subtitles: &str, show_subtitles| {
+            let own = Preferences { audio: audio.into(), subtitles: subtitles.into(), ..Default::default() };
+            Wishes::new(&Preferences { show_subtitles, ..own })
+        };
+        use Subtitles::*;
+        assert_eq!(expected(&list, &wishes("ml,en", "en", Auto)), (Some(2), 0));
+        assert_eq!(expected(&list, &wishes("ml,en", "en", Always)), (Some(2), 2));
+        assert_eq!(expected(&list, &wishes("", "", Auto)), (Some(1), 0));
+        assert_eq!(expected(&list, &wishes("ta", "", Auto)), (Some(1), 0));
+        list[0].language = Some("ja".into());
+        assert_eq!(expected(&list, &wishes("en", "", Auto)), (Some(1), 2));
+        assert_eq!(expected(&list, &wishes("en", "", Off)), (Some(1), 0));
     }
 }
