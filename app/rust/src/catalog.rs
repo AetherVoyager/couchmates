@@ -2,8 +2,10 @@
 mod discovery;
 pub(crate) use discovery::announced;
 mod credits;
+mod lookup;
 use couchmates_core::api::AppConfig;
 pub use credits::CreditPanel;
+pub use lookup::{Lookup, requestable};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -52,6 +54,8 @@ pub struct Video {
     pub id: String,
     pub kind: String,
     pub title: String,
+    /// The title without its season and episode number.
+    pub name: String,
     pub season: Option<u64>,
     pub episode: Option<u64>,
     pub released: Option<String>,
@@ -591,6 +595,7 @@ impl Item {
                     Video {
                         id: id.into(),
                         title,
+                        name: name.trim().to_owned(),
                         season,
                         episode,
                         released: field(v, "released").map(str::to_owned),
@@ -641,17 +646,23 @@ impl Item {
         if item.kind == "series" {
             return Err(failure.unwrap_or_else(|| "No episodes available.".into()));
         }
-        let movie = Video {
-            id: item.id.clone(),
-            title: item.name.clone(),
-            kind: item.kind.clone(),
+        let movie = item.movie();
+        Ok((item, vec![movie]))
+    }
+
+    /// The one video of a movie.
+    fn movie(&self) -> Video {
+        Video {
+            id: self.id.clone(),
+            title: self.name.clone(),
+            name: self.name.clone(),
+            kind: self.kind.clone(),
             season: None,
             episode: None,
             released: None,
             overview: String::new(),
-            providers,
-        };
-        Ok((item, vec![movie]))
+            providers: self.providers.clone(),
+        }
     }
 }
 

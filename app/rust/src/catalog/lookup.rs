@@ -1,0 +1,325 @@
+//! What an opened title really is: whether the library has a file for it, its
+//! episodes, and the ones the library lacks. As the Flutter app's TitleSearch.
+//!
+//! The library's server answers for titles it doesn't have too, so its
+//! details alone don't mean a title is there. Only a stream does.
+use super::*;
+
+/// An opened title.
+pub struct Lookup {
+    /// With `in_library` set when it can be played: the library has it, or a
+    /// connected add-on streams it.
+    pub item: Item,
+    /// What the page lists: the library's episodes, or every known episode of
+    /// a show that isn't there. A movie has one.
+    pub videos: Vec<Video>,
+    /// Episodes of a show in the library that are out but not there yet.
+    pub missing: Vec<Video>,
+}
+
+/// The same movie or show by kind, name and year, for libraries without IMDb
+/// ids. None when the name or the year is unknown, which would match remakes.
+fn same_title(a: &Item, b: &Item) -> bool {
+    let name =
+        |i: &Item| i.name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    a.kind == b.kind && a.year.is_some() && a.year == b.year && !name(a).is_empty() && name(a) == name(b)
+}
+
+/// An episode that has come out, so it can be asked for: numbered, not a
+/// special, and released. One without a date counts as out.
+pub fn requestable(video: &Video) -> bool {
+    let numbered = video.season.is_some_and(|s| s > 0) && video.episode.is_some();
+    numbered
+        && video
+            .released
+            .as_deref()
+            .and_then(crate::community::release_date)
+            .is_none_or(|at| at.timestamp() <= std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64)
+}
+
+/// The episodes in `full` that are out and that `own` doesn't have.
+fn missing(own: &[Video], full: &[Video]) -> Vec<Video> {
+    let mut have: HashSet<_> = own.iter().map(|v| (v.season, v.episode)).collect();
+    full.iter().filter(|v| requestable(v) && have.insert((v.season, v.episode))).cloned().collect()
+}
+
+impl Item {
+    /// The title a request is for, to open it. Its details aren't loaded.
+    pub fn requested(config: &AppConfig, request: &couchmates_core::api::MediaRequest) -> Result<Self, String> {
+        let mut item =
+            SavedItem { id: request.title_id.clone(), kind: request.kind.clone(), name: request.name.clone() }
+                .restore(&Providers::configured(config)?)?;
+        item.year = request.year.clone();
+        item.subtitle = request.year.clone().unwrap_or_default();
+        item.poster = request.poster.clone().filter(|url| http_url(url));
+        Ok(item)
+    }
+
+    fn is_library(source: &Source) -> bool {
+        source.extra_name.is_none()
+    }
+
+    async fn meta(&self, source: &Source) -> Result<Option<(Self, Vec<Video>)>, String> {
+        if !source.supports("meta", &self.kind, &self.id) {
+            return Ok(None);
+        }
+        let mut body =
+            get(self.providers.client.clone(), source.endpoint("meta", &self.kind, &self.id, None), true).await?;
+        let meta = body["meta"].take();
+        if field(&meta, "id").is_none() {
+            return Ok(None);
+        }
+        let mut item = self.clone();
+        item.update(&meta);
+        let videos = if item.kind == "series" { item.episodes(&meta) } else { vec![item.movie()] };
+        Ok(Some((item, videos)))
+    }
+
+    /// The same title in `source`'s search results.
+    async fn matching(&self, source: &Source) -> Option<Self> {
+        for c in list(&source.manifest["catalogs"]) {
+            let (Some(kind), Some(id)) = (field(c, "type"), field(c, "id")) else { continue };
+            if kind != self.kind || !accepts(c, true) {
+                continue;
+            }
+            let url = source.endpoint("catalog", kind, id, Some(&self.name));
+            let Ok(page) = get(self.providers.client.clone(), url, true).await else { continue };
+            let hit = list(&page["metas"])
+                .iter()
+                .filter_map(|m| Item::parse(&self.providers, kind, m))
+                .find(|found| same_title(self, found));
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        None
+    }
+
+    /// Whether `source` has a file for `video`. In the library a notice such
+    /// as "Limit reached" counts as there, and so does an answer that fails,
+    /// so Play can explain what is wrong.
+    pub(crate) async fn has_file(&self, video: &Video) -> bool {
+        match self.providers.sources.iter().find(|s| Self::is_library(s)) {
+            Some(library) => self.streams_from(library, video).await.unwrap_or(true),
+            None => false,
+        }
+    }
+
+    async fn streams_from(&self, source: &Source, video: &Video) -> Result<bool, String> {
+        if !source.supports("stream", &video.kind, &video.id) {
+            return Ok(false);
+        }
+        let url = source.endpoint("stream", &video.kind, &video.id, None);
+        let body = get(self.providers.client.clone(), url, true).await?;
+        Ok(!list(&body["streams"]).is_empty())
+    }
+
+    async fn own(&self, library: &Source) -> Result<Option<(Self, Vec<Video>)>, String> {
+        if let Some((item, videos)) = self.meta(library).await?
+            && let Some(first) = videos.first()
+            && item.has_file(first).await
+        {
+            return Ok(Some((item, videos)));
+        }
+        let Some(hit) = self.matching(library).await else { return Ok(None) };
+        Ok(hit.meta(library).await?.filter(|(_, videos)| !videos.is_empty()))
+    }
+
+    /// Fuller details from the catalogs other than the library, by id and
+    /// then by name and year.
+    async fn elsewhere(&self, others: &[&Source], by_name: bool) -> Option<(Self, Vec<Video>)> {
+        let enough = |found: &(Self, Vec<Video>)| self.kind != "series" || !by_name || !found.1.is_empty();
+        for source in others {
+            if let Ok(Some(found)) = self.meta(source).await
+                && enough(&found)
+            {
+                return Some(found);
+            }
+        }
+        if by_name {
+            for source in others {
+                if let Some(hit) = self.matching(source).await
+                    && let Ok(Some(found)) = hit.meta(source).await
+                    && enough(&found)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// Opens a title: the library's details when it has a file, otherwise
+    /// another catalog's, so it can be requested. Fails when the library can't
+    /// be reached, so that isn't taken for a title it doesn't have.
+    pub async fn look_up(&self) -> Result<Lookup, String> {
+        let mut asked = self.clone();
+        if !asked.providers.ready {
+            asked.providers = (*asked.providers).clone().load().await.0;
+        }
+        if asked.providers.sources.iter().all(|s| s.base != discovery::CINEMETA) {
+            // Kept once it has arrived, so opening a title doesn't wait for it again.
+            static CINEMETA: tokio::sync::OnceCell<Value> = tokio::sync::OnceCell::const_new();
+            let url = format!("{}/manifest.json", discovery::CINEMETA);
+            let client = asked.providers.client.clone();
+            if let Ok(manifest) = CINEMETA.get_or_try_init(|| get(client, url, false)).await {
+                let providers = Arc::make_mut(&mut asked.providers);
+                providers.add_discovery();
+                providers.sources.last_mut().unwrap().manifest = manifest.clone();
+            }
+        }
+        asked.resolve().await
+    }
+
+    async fn resolve(self) -> Result<Lookup, String> {
+        let asked = self;
+        let providers = asked.providers.clone();
+        let others: Vec<_> = providers.sources.iter().filter(|s| !Self::is_library(s)).collect();
+        if let Some(library) = providers.sources.iter().find(|s| Self::is_library(s))
+            && let Some((mut item, videos)) = asked.own(library).await?
+        {
+            item.in_library = true;
+            let full = if item.kind == "series" { item.elsewhere(&others, true).await } else { None };
+            let missing = full.map(|(_, full)| missing(&videos, &full)).unwrap_or_default();
+            return Ok(Lookup { item, videos, missing });
+        }
+        let (mut item, videos) = asked.elsewhere(&others, false).await.unwrap_or_else(|| {
+            let videos = if asked.kind == "series" { Vec::new() } else { vec![asked.movie()] };
+            (asked.clone(), videos)
+        });
+        item.in_library = false;
+        if let Some(first) = videos.first() {
+            let mut checks = JoinSet::new();
+            for source in providers.sources.iter().filter(|s| !Self::is_library(s)) {
+                let (item, source, first) = (item.clone(), source.clone(), first.clone());
+                checks.spawn(async move {
+                    let answer = item.streams_from(&source, &first);
+                    matches!(tokio::time::timeout(Duration::from_secs(8), answer).await, Ok(Ok(true)))
+                });
+            }
+            while let Some(found) = checks.join_next().await {
+                if found.unwrap_or(false) {
+                    item.in_library = true;
+                    break;
+                }
+            }
+        }
+        Ok(Lookup { item, videos, missing: Vec::new() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Answers any number of requests by path; anything else is not found.
+    async fn serve(pages: Vec<(&'static str, Value)>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap();
+                let path = head.split(' ').nth(1).unwrap();
+                let (code, body) = match pages.iter().find(|(p, _)| *p == path) {
+                    Some((_, body)) if body.is_null() => ("500 Down", String::new()),
+                    Some((_, body)) => ("200 OK", body.to_string()),
+                    None => ("404 Not Found", String::new()),
+                };
+                let reply =
+                    format!("HTTP/1.1 {code}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    fn item(library: &str, other: &str, kind: &str, id: &str) -> Item {
+        let config = serde_json::from_str(include_str!("../../../../core/contract/config_response.json")).unwrap();
+        let mut providers = (*Providers::configured(&config).unwrap()).clone();
+        let catalogs = json!([{"type":kind,"id":"all","extra":[{"name":"search"}]}]);
+        providers.ready = true;
+        providers.sources = vec![
+            Source { base: library.into(), extra_name: None, manifest: json!({"catalogs":catalogs}) },
+            Source {
+                base: other.into(),
+                extra_name: Some("Other".into()),
+                manifest: json!({"catalogs":catalogs,"resources":["meta","stream"],"types":[kind]}),
+            },
+        ];
+        Item::parse(&Arc::new(providers), kind, &json!({"id":id,"name":"Example","releaseInfo":"2020"})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn library_details_without_a_file_are_not_the_library() {
+        let meta = json!({"meta":{"id":"tt1","name":"Example","releaseInfo":"2020","description":"D"}});
+        let other = serve(vec![("/meta/movie/tt1.json", meta.clone())]).await;
+        let empty =
+            serve(vec![("/meta/movie/tt1.json", meta.clone()), ("/stream/movie/tt1.json", json!({"streams":[]}))])
+                .await;
+        let found = item(&empty, &other, "movie", "tt1").resolve().await.unwrap();
+        assert!(!found.item.in_library);
+        assert_eq!((found.item.description.as_str(), found.videos.len()), ("D", 1));
+
+        // A notice counts, so Play can show it.
+        let full = serve(vec![
+            ("/meta/movie/tt1.json", meta.clone()),
+            ("/stream/movie/tt1.json", json!({"streams":[{"name":"Limit reached"}]})),
+        ])
+        .await;
+        assert!(item(&full, &other, "movie", "tt1").resolve().await.unwrap().item.in_library);
+
+        // Another add-on that streams it makes it playable.
+        let streams = json!({"streams":[{"url":"https://example.org/v"}]});
+        let other = serve(vec![("/meta/movie/tt1.json", meta), ("/stream/movie/tt1.json", streams)]).await;
+        assert!(item(&empty, &other, "movie", "tt1").resolve().await.unwrap().item.in_library);
+    }
+
+    #[tokio::test]
+    async fn library_without_imdb_ids_matches_by_name_and_lists_missing_episodes() {
+        let library = serve(vec![
+            (
+                "/catalog/series/all/search=Example.json",
+                json!({"metas":[
+                    {"id":"old","name":"Example","releaseInfo":"1999"},
+                    {"id":"local","name":"example!","releaseInfo":"2020-2024"}
+                ]}),
+            ),
+            (
+                "/meta/series/local.json",
+                json!({"meta":{"id":"local","name":"Example","videos":[
+                    {"id":"local:1:1","season":1,"episode":1}
+                ]}}),
+            ),
+        ])
+        .await;
+        let other = serve(vec![
+            ("/catalog/series/all/search=Example.json", json!({"metas":[{"id":"tt9","name":"Example","year":2020}]})),
+            (
+                "/meta/series/tt9.json",
+                json!({"meta":{"id":"tt9","name":"Example","videos":[
+                    {"id":"a","season":0,"episode":1},
+                    {"id":"b","season":1,"episode":1},
+                    {"id":"c","season":1,"episode":2,"name":"Two","released":"2020-01-02"},
+                    {"id":"d","season":1,"episode":3,"released":"2999-01-02"}
+                ]}}),
+            ),
+        ])
+        .await;
+        let found = item(&library, &other, "series", "tt0").resolve().await.unwrap();
+        assert!(found.item.in_library);
+        assert_eq!((found.item.id.as_str(), found.videos.len()), ("local", 1));
+        assert_eq!(found.missing.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Two"]);
+    }
+
+    #[tokio::test]
+    async fn unreachable_library_is_an_error() {
+        let library = serve(vec![("/meta/movie/tt1.json", Value::Null)]).await;
+        assert!(item(&library, &library, "movie", "tt1").resolve().await.is_err());
+    }
+}
