@@ -158,6 +158,7 @@ pub const PETS: char = '\u{e91d}';
 pub const PHOTO_CAMERA: char = '\u{e412}';
 pub const PHOTO_SIZE_SELECT_LARGE: char = '\u{e433}';
 pub const PLAYLIST_ADD: char = '\u{e03b}';
+pub const PLAY_CIRCLE: char = '\u{e039}';
 pub const PLAY_ARROW: char = '\u{e037}';
 pub const PUSH_PIN: char = '\u{f10d}';
 pub const QUERY_BUILDER: char = '\u{e8ae}';

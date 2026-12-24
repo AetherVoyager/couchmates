@@ -161,6 +161,7 @@ mod tests {
         let mut movie = Item::lookup(&config, "movie", "tt42", "Original").await.unwrap();
         movie.poster = Some("https://example.org/poster?token=secret".into());
         history.save("tt42", "tt42", movie.clone(), 120., 1000.);
+        history.label("tt42", "The pilot");
         saved.push(movie.clone());
         store.preferences.volume = 45;
         store.save(&saved, &history).unwrap();
@@ -202,7 +203,8 @@ mod tests {
         let (reopened, saved, history) = Store::open_in(&dir, "https://EXAMPLE.org/hub/", &config).unwrap();
         assert_eq!(reopened.preferences.volume, 45);
         assert_eq!(history.resume("tt42"), Some(180.));
-        assert_eq!(history.continuing().next().unwrap().name, "Original");
+        assert_eq!(history.continuing().next().unwrap().item.name, "Original");
+        assert_eq!(history.continuing().next().unwrap().label, "The pilot");
         assert!(saved[0].poster.is_none());
         let (item, videos) = saved[0].full_details().await.unwrap();
         assert_eq!(item.name, "Current");

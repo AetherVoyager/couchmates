@@ -520,6 +520,18 @@ impl Player {
         }
     }
 
+    /// Start with these tracks, counted from 1 in the file. Subtitle 0 is none.
+    pub fn choose_tracks(&mut self, audio: Option<u32>, subtitle: Option<u32>) {
+        if let Some(track) = audio {
+            self.set(c"aid", track);
+        }
+        match subtitle {
+            Some(0) => self.set(c"sid", "no"),
+            Some(track) => self.set(c"sid", track),
+            None => {}
+        }
+    }
+
     fn add_subtitle(&mut self, path: CString, title: &str) {
         let title = CString::new(title.replace(char::is_control, " ")).unwrap_or_default();
         if self.send(SUB_ADD, &[c"sub-add", &path, c"select", &title]) {

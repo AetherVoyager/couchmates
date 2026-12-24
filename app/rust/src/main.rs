@@ -1,7 +1,7 @@
 // A release build opens no console window beside the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use couchmates_core::api::{AppConfig, MediaRequestCreate, NowWatching, PresenceUpdate, ScrobbleRequest};
+use couchmates_core::api::{AppConfig, NowWatching, PresenceUpdate, ScrobbleRequest};
 use couchmates_desktop::{
     art::Art,
     catalog::{self, Item, Row, Stream, Video},
@@ -10,31 +10,34 @@ use couchmates_desktop::{
     friends::Friends,
     history::History,
     hub::Hub,
+    motion, palette,
     player::Player,
     requests::{self, Requests},
     room::Room,
     storage::Store,
     toasts, transport,
     voice::Voice,
+    work::Job,
 };
-use eframe::egui::{self, Color32, RichText, ScrollArea, Ui, vec2};
-use std::{future::Future, time::Duration};
-use tokio::sync::oneshot;
+use eframe::egui::{self, Color32, RichText, ScrollArea, Ui, UiBuilder, vec2};
+use std::time::Duration;
 
+mod bar;
 mod design;
+mod details;
+mod home;
+mod library;
+mod login;
 #[cfg(any(test, windows))]
 mod media_keys;
+mod search;
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
 mod updates;
-use couchmates_desktop::palette::{self, ACCENT, BACKGROUND as BASE};
 /// The settings pages, by the group they are listed under.
 const SETTINGS: [(&str, &[&str]); 2] = [
     ("Account", &["Profile", "Password and devices", "Trackers"]),
     ("This app", &["Appearance", "Playback", "Subtitles and audio", "Voice chat", "Friends", "About"]),
 ];
-/// Height of the menu bar, and the page margin beside content.
-const BAR: f32 = 64.;
-const MARGIN: f32 = 40.;
 
 fn main() -> eframe::Result {
     couchmates_desktop::updater::mark_running();
@@ -43,7 +46,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         #[cfg(windows)]
         event_loop_builder: Some(media_keys::hook()),
-        viewport: egui::ViewportBuilder::default().with_inner_size([1160., 740.]).with_min_inner_size([600., 460.]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1280., 800.]).with_min_inner_size([480., 460.]),
         ..Default::default()
     };
     eframe::run_native(
@@ -54,27 +57,50 @@ fn main() -> eframe::Result {
             fonts::install(&cc.egui_ctx);
             design::theme(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
-            Ok(Box::new(Desktop::open(&cc.egui_ctx)))
+            Ok(Box::new(Desktop::launch(&cc.egui_ctx)))
         }),
     )
 }
 
-enum Update {
-    SignedIn(Hub, Box<AppConfig>),
-    Browse(Vec<Row>),
-    Videos(Item, Vec<Video>),
-    Versions(Video, Vec<Stream>),
-    Page(usize, Row),
-    Requested,
-    Next(Video, Vec<Stream>),
-    /// A title opened from the featured banner's Play: its details, then play.
-    Start(Item, Vec<Video>, Video, Vec<Stream>),
+/// The page under a title's own page.
+#[derive(Clone, PartialEq, Default, Debug)]
+enum Page {
+    #[default]
+    Home,
+    Search,
+    MyList,
+    Requests,
+    /// One catalog, by its row's title.
+    Library(String),
+    /// One of `SETTINGS`.
+    Settings(&'static str),
+}
+
+/// The version and tracks picked before playing. A track left to the settings
+/// is None; subtitle 0 is none at all.
+struct Choice {
+    stream: Stream,
+    audio: Option<u32>,
+    subtitle: Option<u32>,
+}
+
+/// A video whose versions are on their way, and then the versions to pick from.
+struct Opening {
+    item: Item,
+    video: Video,
+    videos: Vec<Video>,
+    /// Go on with the first version, as the next episode does.
+    first: bool,
+    streams: Job<Result<Vec<Stream>, String>>,
+    choices: Vec<Stream>,
 }
 
 struct Playing {
     overlay: transport::Overlay,
     item: Item,
     video: Video,
+    /// The show's episodes, to go on with the next one.
+    videos: Vec<Video>,
     player: Player,
     resume: Option<f64>,
     last_sample: Option<std::time::Instant>,
@@ -82,54 +108,66 @@ struct Playing {
     tracking: Option<tokio::sync::watch::Sender<ScrobbleRequest>>,
     ducked: Option<f64>,
 }
+
+type SignedIn = (Hub, Box<AppConfig>);
+type Browsed = (Option<Box<AppConfig>>, Vec<Row>);
+
 #[derive(Default)]
 struct Desktop {
-    address: String,
-    username: String,
-    password: String,
-    #[cfg(windows)]
-    remember: bool,
+    sign_in: login::SignIn,
     /// When the check of a saved sign-in began, until its answer arrives.
     restoring: Option<std::time::Instant>,
-    credits: catalog::CreditPanel,
+    /// Signing in, or checking a saved sign-in.
+    task: Job<Result<SignedIn, String>>,
+    /// Why signing in failed.
+    error: Option<String>,
+    session: Option<SignedIn>,
     #[cfg(any(all(windows, target_arch = "x86_64"), test))]
     updates: updates::Updates,
-    session: Option<(Hub, Box<AppConfig>)>,
-    task: Option<oneshot::Receiver<Result<Update, String>>>,
-    error: Option<String>,
-    query: String,
+
+    page: Page,
+    /// The pages before this one, for Back.
+    trail: Vec<Page>,
+    /// Counts page changes, so each one starts at its top and slides in.
+    visit: u64,
+    /// The page has scrolled under the menu bar.
+    scrolled: bool,
+    drawer: bool,
+    /// The page's background, on its way to the colour it should have.
+    shade: Color32,
+    /// The height the menu bar takes from the top of pages.
+    top: f32,
+
     rows: Vec<Row>,
+    browsing: Job<Result<Browsed, String>>,
+    browse_error: Option<String>,
+    featured: home::Featured,
+    library: library::Library,
+    search: search::Search,
+    details: Option<details::Details>,
+    credits: catalog::CreditPanel,
+    /// Fresh details for saved and watched titles, which are kept by id only.
+    restored: Job<Vec<Item>>,
+
     saved: Vec<Item>,
-    listing_saved: bool,
-    details: Option<(Item, Vec<Video>)>,
-    versions: Option<(Video, Vec<Stream>)>,
-    page: &'static str,
+    history: History<Item>,
+    store: Option<Store>,
+    preferences: couchmates_desktop::preferences::Preferences,
+    art: Art,
     community: Community,
     friends: Friends,
     requests: Requests,
-    store: Option<Store>,
-    preferences: couchmates_desktop::preferences::Preferences,
     voice: Voice,
     room: Room,
     party_panel: bool,
     voice_code: Option<String>,
-    guest: Option<oneshot::Receiver<GuestResult>>,
-    notice: Option<String>,
-    featured: usize,
-    featured_since: Option<std::time::Instant>,
-    /// Play the first version as soon as the versions arrive.
-    autoplay: bool,
-    focus_search: bool,
-    season: Option<u64>,
-    selected_row: Option<usize>,
-    art: Art,
+    guest: Job<GuestResult>,
+    opening: Option<Opening>,
     playing: Option<Playing>,
-    history: History<Item>,
-    searching: bool,
 }
 
 impl Desktop {
-    fn open(_ctx: &egui::Context) -> Self {
+    fn launch(_ctx: &egui::Context) -> Self {
         #[cfg(not(windows))]
         {
             Self::default()
@@ -139,12 +177,11 @@ impl Desktop {
             let mut app = Self::default();
             match Hub::remembered() {
                 Ok(Some((address, hub))) => {
-                    app.address = address;
-                    app.remember = true;
+                    app.sign_in.address = address;
                     app.restoring = Some(std::time::Instant::now());
-                    app.start(_ctx, async move {
+                    app.task = Job::new(_ctx, async move {
                         match hub.config().await {
-                            Ok(config) => Ok(Update::SignedIn(hub, Box::new(config))),
+                            Ok(config) => Ok((hub, Box::new(config))),
                             Err(error) => {
                                 if hub.revoked() {
                                     Hub::forget()?;
@@ -161,272 +198,172 @@ impl Desktop {
         }
     }
 
-    fn start(&mut self, ctx: &egui::Context, job: impl Future<Output = Result<Update, String>> + Send + 'static) {
-        let (send, recv) = oneshot::channel();
-        self.task = Some(recv);
+    /// Sign in with what the form holds.
+    fn submit(&mut self, ctx: &egui::Context) {
+        let form = &mut self.sign_in;
         self.error = None;
-        let ctx = ctx.clone();
-        tokio::spawn(async move {
-            let mut send = send;
-            tokio::select! {
-                    _=send.closed()=>{},
-                    answer=job=>{let _=send.send(answer);ctx.request_repaint();}
-            }
-        });
-    }
-
-    fn clear_page(&mut self) {
-        self.task = None;
-        self.error = None;
-        self.page = "Home";
-        self.selected_row = None;
-        self.notice = None;
-        self.featured = 0;
-        self.details = None;
-        self.versions = None;
-        self.listing_saved = false;
-    }
-
-    fn browse(&mut self, ctx: &egui::Context, query: String) {
-        self.clear_page();
-        let config = self.session.as_ref().unwrap().1.clone();
-        self.searching = !query.trim().is_empty();
-        if self.searching {
-            self.page = "Search";
+        let missing = [
+            (form.address.trim().is_empty(), "Enter the Hub address."),
+            (form.username.trim().is_empty(), "Enter your username."),
+            (form.password.is_empty(), "Enter your password."),
+        ];
+        if let Some((_, text)) = missing.into_iter().find(|(empty, _)| *empty) {
+            self.error = Some(text.into());
+            return;
         }
-        self.query = query.clone();
-        self.rows.clear();
-        self.start(ctx, async move {
-            if query.trim().is_empty() {
-                catalog::home(&config).await
-            } else {
-                catalog::search(&config, query.trim()).await
+        let (address, username, password) =
+            (form.address.clone(), form.username.trim().to_owned(), std::mem::take(&mut form.password));
+        self.task = Job::new(ctx, async move {
+            let hub = Hub::login(&address, &username, &password).await?;
+            drop(password);
+            match hub.config().await {
+                Ok(config) => Ok((hub, Box::new(config))),
+                Err(e) => {
+                    let _ = hub.logout().await;
+                    Err(e)
+                }
             }
-            .map(Update::Browse)
         });
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
-        let Some(task) = &mut self.task else { return };
-        let result = match task.try_recv() {
-            Ok(result) => result,
-            Err(oneshot::error::TryRecvError::Empty) => return,
-            Err(_) => Err("The background task stopped. Try again.".into()),
-        };
-        self.task = None;
-        self.restoring = None;
-        match result {
-            Err(e) => self.error = Some(e),
-            Ok(Update::SignedIn(hub, config)) => {
-                #[cfg(windows)]
-                if let Err(error) = if self.remember { hub.remember() } else { Hub::forget() } {
-                    self.notice = Some(error);
-                }
-                match Store::open(&self.address, &config) {
-                    Ok((store, saved, history)) => {
-                        self.requests.remember(store.alerts_path());
-                        self.preferences = store.preferences.clone();
-                        self.store = Some(store);
-                        self.saved = saved;
-                        self.history = history;
-                    }
-                    Err(e) => self.notice = Some(e),
-                }
-                #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-                if self.preferences.auto_update {
-                    self.updates.start(ctx);
-                }
-                self.session = Some((hub, config));
-                let warning = self.notice.take();
-                self.browse(ctx, String::new());
-                self.notice = warning;
+        match self.task.take() {
+            Some(Ok((hub, config))) => {
+                self.restoring = None;
+                self.signed_in(ctx, hub, config);
             }
-            Ok(Update::Browse(rows)) => {
-                for saved in &mut self.saved {
-                    if let Some(current) =
-                        rows.iter().flat_map(|r| &r.items).find(|i| i.kind == saved.kind && i.id == saved.id)
-                    {
-                        *saved = current.clone();
-                    }
+            Some(Err(error)) => {
+                self.restoring = None;
+                self.error = Some(error);
+            }
+            None if self.restoring.is_some() && !self.task.busy() => self.restoring = None,
+            None => {}
+        }
+        match self.browsing.take() {
+            Some(Ok((config, rows))) => {
+                if let (Some(config), Some(session)) = (config, &mut self.session) {
+                    session.1 = config;
                 }
-                self.rows = rows
+                self.browse_error = None;
+                self.featured = home::Featured::pick(rows.iter().flat_map(|r| &r.items));
+                self.rows = rows;
+                let known: Vec<Item> = self.rows.iter().flat_map(|r| &r.items).cloned().collect();
+                self.renew(&known);
+                self.restore(ctx);
             }
-            Ok(Update::Videos(item, videos)) => {
-                self.season = videos.first().and_then(|v| v.season);
-                self.details = Some((item, videos));
+            Some(Err(error)) if self.rows.is_empty() => self.browse_error = Some(error),
+            Some(Err(error)) => toasts::error(ctx, error),
+            None => {}
+        }
+        if let Some(items) = self.restored.take() {
+            self.renew(&items);
+        }
+        let Some(opening) = &mut self.opening else { return };
+        match opening.streams.take() {
+            Some(Err(error)) => {
+                toasts::error(ctx, error);
+                self.opening = None;
             }
-            Ok(Update::Versions(video, streams)) => {
-                if std::mem::take(&mut self.autoplay)
-                    && let (Some((item, _)), Some(stream)) = (&self.details, streams.first())
-                {
-                    let item = item.clone();
-                    let resume = self.history.resume(&video.id).filter(|_| self.preferences.resume);
-                    self.play(item, video.clone(), &stream.clone(), resume);
-                }
-                self.versions = Some((video, streams));
-            }
-            Ok(Update::Start(item, videos, video, streams)) => {
-                self.season = video.season;
-                self.details = Some((item.clone(), videos));
-                if let Some(stream) = streams.first() {
-                    let resume = self.history.resume(&video.id).filter(|_| self.preferences.resume);
-                    self.play(item, video.clone(), &stream.clone(), resume);
-                } else {
-                    self.error = Some("No playable version of this title yet.".into());
-                }
-                self.versions = Some((video, streams));
-            }
-            Ok(Update::Page(i, row)) => {
-                if let Some(slot) = self.rows.get_mut(i) {
-                    *slot = row
+            Some(Ok(streams)) if streams.len() == 1 || opening.first => {
+                let Some(Opening { item, video, videos, .. }) = self.opening.take() else { return };
+                if let Some(stream) = streams.into_iter().next() {
+                    let resume = self.resume_point(&video);
+                    self.play(item, video, videos, &Choice { stream, audio: None, subtitle: None }, resume);
                 }
             }
-            Ok(Update::Next(video, streams)) => {
-                if let Some((item, _)) = &self.details
-                    && let Some(stream) = streams.first()
-                {
-                    let item = item.clone();
-                    self.season = video.season;
-                    self.play(item, video.clone(), stream, None);
-                    self.versions = Some((video, streams));
-                }
-            }
-            Ok(Update::Requested) => {
-                self.requests.refresh();
-                self.notice = Some("Request sent. Check Requests for updates.".into());
-            }
+            Some(Ok(streams)) => opening.choices = streams,
+            None => {}
         }
     }
 
-    /// Shown instead of the sign-in form while a saved sign-in is checked.
-    /// The spinner waits a second, so a quick start shows only the logo.
-    fn opening(ui: &mut Ui, since: std::time::Instant) {
-        const PATIENCE: Duration = Duration::from_secs(1);
-        let center = ui.max_rect().center();
-        design::mark(ui.painter(), center, 96.);
-        match PATIENCE.checked_sub(since.elapsed()) {
-            Some(left) if !left.is_zero() => ui.ctx().request_repaint_after(left),
-            _ => {
-                let spot = egui::Rect::from_center_size(center + vec2(0., 88.), vec2(24., 24.));
-                ui.put(spot, egui::Spinner::new().size(24.).color(palette::MUTED));
-            }
+    fn signed_in(&mut self, ctx: &egui::Context, hub: Hub, config: Box<AppConfig>) {
+        #[cfg(windows)]
+        if let Err(error) = if self.sign_in.remember { hub.remember() } else { Hub::forget() } {
+            toasts::show(ctx, error);
         }
+        match Store::open(&self.sign_in.address, &config) {
+            Ok((store, saved, history)) => {
+                self.requests.remember(store.alerts_path());
+                self.preferences = store.preferences.clone();
+                self.store = Some(store);
+                self.saved = saved;
+                self.history = history;
+            }
+            Err(e) => toasts::error(ctx, e),
+        }
+        self.restyle(ctx);
+        #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+        if self.preferences.auto_update {
+            self.updates.start(ctx);
+        }
+        let known = config.clone();
+        self.session = Some((hub, config));
+        self.visit += 1;
+        self.browsing = Job::new(ctx, async move { Ok((None, catalog::home(&known).await?)) });
     }
 
-    fn login(&mut self, ui: &mut Ui) {
-        let r = ui.available_rect_before_wrap();
-        let wide = r.width() >= 810.;
-        let mut form = r;
-        if wide {
-            form.min.x += r.width() * 0.54;
-            let art = egui::Rect::from_min_max(r.min, egui::pos2(form.min.x, r.bottom()));
-            design::landscape(ui, art);
-            let logo = art.min + vec2(54., 50.);
-            design::mark(ui.painter(), logo, 48.);
-            ui.painter().text(
-                logo + vec2(32., -1.),
-                egui::Align2::LEFT_CENTER,
-                "Couchmates",
-                design::title(25.),
-                egui::Color32::WHITE,
-            );
-            ui.painter().text(
-                art.left_bottom() + vec2(38., -32.),
-                egui::Align2::LEFT_BOTTOM,
-                "Movie night, together.",
-                design::title((art.width() * 0.063).min(56.)),
-                Color32::from_rgb(255, 237, 211),
-            );
-        }
-        let width = (form.width() - 68.).clamp(250., 365.);
-        form.min.x = form.center().x - width / 2.;
-        form.max.x = form.left() + width;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(form), |ui| {
-            ScrollArea::vertical().show(ui, |ui| {
-                ui.set_width(width);
-                ui.add_space(((form.height() - 425.) * 0.46).max(10.));
-                if !wide {
-                    ui.horizontal(|ui| {
-                        let (icon, _) = ui.allocate_exact_size(vec2(39., 39.), egui::Sense::hover());
-                        design::mark(ui.painter(), icon.center(), 40.);
-                        ui.label(RichText::new("Couchmates").font(design::title(23.)));
-                    });
-                }
-                ui.label(RichText::new("Welcome back").font(design::title(38.)));
-                ui.label(RichText::new("Sign in with your Hub account.").color(Color32::from_gray(181)));
-                ui.add_space(15.);
-                ui.add_enabled_ui(self.task.is_none(), |ui| {
-                    for (name, field, secret, hint) in [
-                        ("Hub address", &mut self.address, false, "https://hub.example.com"),
-                        ("Username", &mut self.username, false, ""),
-                        ("Password", &mut self.password, true, ""),
-                    ] {
-                        let label = ui.label(RichText::new(name).size(15.));
-                        let field = ui
-                            .add_sized(
-                                [width, 34.],
-                                egui::TextEdit::singleline(field)
-                                    .password(secret)
-                                    .hint_text(hint)
-                                    .frame(egui::Frame::NONE),
-                            )
-                            .labelled_by(label.id);
-                        let color = if field.has_focus() { ACCENT } else { Color32::from_gray(97) };
-                        ui.painter().line_segment([field.rect.left_bottom(), field.rect.right_bottom()], (1., color));
-                        ui.add_space(3.);
-                    }
-                    #[cfg(windows)]
-                    ui.checkbox(&mut self.remember, "Stay signed in on this PC")
-                        .on_hover_text("Uses Windows Credential Manager for HTTPS Hubs.");
-                    ui.add_space(6.);
-                    let submit = ui.add_sized(
-                        [width, 46.],
-                        egui::Button::new(
-                            RichText::new(if self.task.is_some() { "Signing in…" } else { "Sign in" })
-                                .color(BASE)
-                                .font(design::title(17.)),
-                        )
-                        .fill(ACCENT),
-                    );
-                    if self.task.is_none() && (submit.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                        if self.address.trim().is_empty() || self.username.trim().is_empty() || self.password.is_empty()
-                        {
-                            self.error = Some("Enter your Hub address, username and password.".into());
-                            return;
-                        }
-                        let (addr, user, password) =
-                            (self.address.clone(), self.username.trim().to_owned(), std::mem::take(&mut self.password));
-                        self.start(ui.ctx(), async move {
-                            let hub = Hub::login(&addr, &user, &password).await?;
-                            drop(password);
-                            match hub.config().await {
-                                Ok(config) => Ok(Update::SignedIn(hub, Box::new(config))),
-                                Err(e) => {
-                                    let _ = hub.logout().await;
-                                    Err(e)
-                                }
-                            }
-                        });
-                    }
-                });
-                if let Some(error) = &self.error {
-                    ui.colored_label(Color32::LIGHT_RED, error);
-                }
-            });
+    /// Use the chosen colours from now on.
+    fn restyle(&self, ctx: &egui::Context) {
+        palette::choose(self.preferences.accent, self.preferences.black);
+        design::theme(ctx);
+    }
+
+    /// Load the Hub's settings and every row again.
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let Some((hub, _)) = &self.session else { return };
+        let hub = hub.clone();
+        self.browsing = Job::new(ctx, async move {
+            let config = hub.config().await?;
+            let rows = catalog::home(&config).await?;
+            Ok((Some(Box::new(config)), rows))
         });
     }
+
+    /// Put fresher details in place of what My list and the history know.
+    fn renew(&mut self, known: &[Item]) {
+        for item in self.saved.iter_mut().chain(self.history.items_mut()) {
+            if let Some(fresh) = known.iter().find(|k| k.kind == item.kind && k.id == item.id) {
+                *item = fresh.clone();
+            }
+        }
+    }
+
+    /// Saved titles are kept without their artwork, whose addresses may hold
+    /// access tokens. Fetch it again for the ones the shelves will show.
+    fn restore(&mut self, ctx: &egui::Context) {
+        let watched = self.history.continuing().map(|c| c.item).take(20);
+        let bare: Vec<Item> = watched.chain(&self.saved).filter(|i| i.poster.is_none()).take(80).cloned().collect();
+        if bare.is_empty() {
+            return;
+        }
+        self.restored = Job::new(ctx, async move {
+            let mut found = Vec::new();
+            for group in bare.chunks(6) {
+                let mut work = tokio::task::JoinSet::new();
+                for item in group {
+                    let item = item.clone();
+                    work.spawn(async move { item.look_up().await.ok().map(|l| l.item) });
+                }
+                while let Some(answer) = work.join_next().await {
+                    found.extend(answer.ok().flatten());
+                }
+            }
+            found
+        });
+    }
+
     fn persist(&mut self) {
         if let Some(store) = &mut self.store {
             store.preferences = self.preferences.clone();
-        }
-        if let Some(store) = &self.store
-            && let Err(e) = store.save(&self.saved, &self.history)
-        {
-            self.error = Some(e);
+            if let Err(e) = store.save(&self.saved, &self.history) {
+                self.error = Some(e);
+            }
         }
     }
-    fn logout(&mut self, expired: bool) {
+
+    fn logout(&mut self, ctx: &egui::Context, expired: bool) {
         self.stop();
+        toasts::clear(ctx);
         if let Some((hub, _)) = self.session.take()
             && !expired
         {
@@ -435,13 +372,19 @@ impl Desktop {
                 let _ = hub.logout().await;
             });
         }
+        let form = &mut self.sign_in;
         *self = Self {
-            address: self.address.clone(),
+            sign_in: login::SignIn {
+                address: std::mem::take(&mut form.address),
+                username: std::mem::take(&mut form.username),
+                ..Default::default()
+            },
             // An update already downloading or waiting outlives the account.
             #[cfg(any(all(windows, target_arch = "x86_64"), test))]
             updates: std::mem::take(&mut self.updates),
             ..Default::default()
         };
+        self.restyle(ctx);
         #[cfg(windows)]
         if let Err(error) = Hub::forget() {
             self.error = Some(error);
@@ -452,111 +395,138 @@ impl Desktop {
         }
     }
 
-    /// The home page, where the featured banner runs under the menu bar.
-    fn at_home(&self) -> bool {
-        self.page == "Home"
-            && self.details.is_none()
-            && self.selected_row.is_none()
-            && !self.listing_saved
-            && !self.searching
-            && self.preferences.backdrops
-            && self.rows.iter().flat_map(|r| &r.items).next().is_some()
-    }
+    // --- finding the way ------------------------------------------------------
 
-    /// Play a title's video: at once when its versions are known, otherwise
-    /// as soon as they arrive.
-    fn play_video(&mut self, ctx: &egui::Context, video: Video) {
-        if let (Some((item, _)), Some((known, streams))) = (&self.details, &self.versions)
-            && known.id == video.id
-            && let Some(stream) = streams.first()
-        {
-            let (item, stream) = (item.clone(), stream.clone());
-            let resume = self.history.resume(&video.id).filter(|_| self.preferences.resume);
-            self.play(item, video, &stream, resume);
+    fn go(&mut self, ctx: &egui::Context, page: Page) {
+        self.details = None;
+        if page == self.page {
             return;
         }
-        self.versions = None;
-        self.autoplay = true;
-        self.start(ctx, async move {
-            let streams = video.streams().await?;
-            Ok(Update::Versions(video, streams))
-        });
+        // The pages of Settings are one stop on the way back.
+        let within = matches!((&page, &self.page), (Page::Settings(_), Page::Settings(_)));
+        if page == Page::Home {
+            self.trail.clear();
+        } else if !within {
+            self.trail.push(self.page.clone());
+            if self.trail.len() > 30 {
+                self.trail.remove(0);
+            }
+        }
+        self.show(ctx, page);
     }
 
-    /// The video Play starts: a movie's only video, or the episode to watch next.
-    fn next_video<'a>(&self, videos: &'a [Video]) -> Option<&'a Video> {
-        videos
-            .iter()
-            .find(|v| self.history.resume(&v.id).is_some())
-            .or_else(|| videos.iter().find(|v| v.season != Some(0) && !self.history.watched(&v.id)))
-            .or_else(|| videos.first())
-    }
-
-    fn request(&mut self, ctx: &egui::Context, item: &Item, video: Option<&Video>) {
-        let numbers = video.and_then(episode);
-        let request = MediaRequestCreate {
-            kind: item.kind.clone(),
-            title_id: item.id.clone(),
-            name: item.name.clone(),
-            year: item.year.clone(),
-            poster: None,
-            season: numbers.map(|n| n.0),
-            episode: numbers.map(|n| n.1),
-            episode_title: video.filter(|_| numbers.is_some()).map(|v| v.title.clone()),
-        };
-        let hub = self.session.as_ref().unwrap().0.clone();
-        self.start(ctx, async move {
-            hub.ask_for_title(&request).await?;
-            Ok(Update::Requested)
-        });
-    }
-
-    /// Progress, errors and notices above a page's content.
-    fn status(&mut self, ui: &mut Ui) {
-        if self.task.is_some() || self.guest.is_some() {
-            ui.spinner();
+    fn show(&mut self, ctx: &egui::Context, page: Page) {
+        if let Page::Library(title) = &page {
+            self.library = library::Library::new(self.rows.iter().find(|r| r.title == *title));
         }
-        if let Some(e) = &self.error {
-            ui.colored_label(Color32::LIGHT_RED, e);
-        }
-        if let Some(n) = &self.notice {
-            ui.colored_label(ACCENT, n);
-        }
-        #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-        self.updates.banner(ui, self.page == "About");
-    }
-
-    fn go(&mut self, ctx: &egui::Context, page: &'static str) {
-        self.clear_page();
-        self.page = if page == "Settings" { "Appearance" } else { page };
-        match page {
-            "Home" => self.browse(ctx, String::new()),
-            "My list" => self.listing_saved = true,
-            "Sign out" => self.logout(false),
-            _ => {}
-        }
+        self.search.focus = page == Page::Search;
+        self.page = page;
+        self.scrolled = false;
+        self.visit += 1;
         ctx.request_repaint();
+    }
+
+    fn back(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
+        if self.details.take().is_some() || self.page == Page::Home {
+            return;
+        }
+        let page = self.trail.pop().unwrap_or_default();
+        self.show(ctx, page);
+    }
+
+    /// Open a title's page.
+    fn open(&mut self, ctx: &egui::Context, item: Item) {
+        self.details = Some(details::Details::new(ctx, item));
+    }
+
+    // --- watching ---------------------------------------------------------------
+
+    /// The episode to go on with: the one in progress, or the one after the
+    /// last finished one. None when nothing was watched, or all of it.
+    fn up_next<'a>(&self, item: &Item, videos: &'a [Video]) -> Option<&'a Video> {
+        let (last, finished) = self.history.latest(&item.id)?;
+        let at = videos.iter().position(|v| v.id == last)?;
+        if finished && item.kind == "series" {
+            return videos.get(at + 1).filter(|v| v.season != Some(0));
+        }
+        videos.get(at)
+    }
+
+    fn resume_point(&self, video: &Video) -> Option<f64> {
+        self.history.resume(&video.id).filter(|_| self.preferences.resume)
+    }
+
+    /// Play a video: at once with the picked version, otherwise as soon as its
+    /// versions are known, asking when there are several.
+    fn play_video(
+        &mut self,
+        ctx: &egui::Context,
+        item: Item,
+        video: Video,
+        videos: Vec<Video>,
+        choice: Option<Choice>,
+    ) {
+        if let Some(choice) = choice {
+            let resume = self.resume_point(&video);
+            self.play(item, video, videos, &choice, resume);
+            return;
+        }
+        self.prepare(ctx, item, video, videos, false);
+    }
+
+    fn prepare(&mut self, ctx: &egui::Context, item: Item, video: Video, videos: Vec<Video>, first: bool) {
+        let wanted = video.clone();
+        let streams = Job::new(ctx, async move { wanted.streams().await });
+        self.opening = Some(Opening { item, video, videos, first, streams, choices: Vec::new() });
+    }
+
+    /// Remember videos as watched or not, here and on the linked trackers.
+    /// `season` says they are all of that season, or with none all of the show.
+    fn mark(&mut self, item: &Item, videos: &[Video], season: Option<u64>, watched: bool) {
+        for video in videos {
+            if watched {
+                self.history.save(&item.id, &video.id, item.clone(), 1., 1.);
+                self.history.label(&video.id, &video.label());
+            } else {
+                self.history.forget(&video.id);
+            }
+        }
+        self.persist();
+        let Some(first) = videos.first() else { return };
+        let Some(mut report) = report_for(item, first) else { return };
+        report.action = if watched { "watched" } else { "unwatched" }.into();
+        report.progress = if watched { 100. } else { 0. };
+        if item.kind == "series" && (season.is_some() || videos.len() > 1) {
+            report.kind = "show".into();
+            report.season = season.and_then(|s| u32::try_from(s).ok());
+            report.episode = None;
+        }
+        let hub = self.session.as_ref().unwrap().0.clone();
+        tokio::spawn(async move {
+            let _ = hub.scrobble(&report).await;
+        });
     }
 
     /// The settings list beside the page it opened. Narrow windows put the
     /// list above the page.
-    fn settings(&mut self, ui: &mut Ui) {
+    fn settings(&mut self, ui: &mut Ui, current: &'static str) {
         const LIST: f32 = 210.;
         let ctx = ui.ctx().clone();
-        let mut target = None;
+        let mut target: Option<&'static str> = None;
         if ui.available_width() < 740. {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4., 4.);
                 for page in SETTINGS.iter().flat_map(|(_, pages)| *pages) {
                     let font = egui::FontId::proportional(15.);
                     let text = ui.painter().layout_no_wrap((*page).into(), font, Color32::WHITE);
-                    if form::entry(ui, page, self.page == *page, text.size().x + 24.) {
+                    if form::entry(ui, page, current == *page, text.size().x + 24.) {
                         target = Some(*page);
                     }
                 }
             });
             ui.add_space(20.);
-            self.settings_page(ui);
+            self.settings_page(ui, current);
         } else {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -570,7 +540,7 @@ impl Desktop {
                         });
                         ui.add_space(4.);
                         for page in pages {
-                            if form::entry(ui, page, self.page == *page, LIST) {
+                            if form::entry(ui, page, current == *page, LIST) {
                                 target = Some(*page);
                             }
                         }
@@ -583,574 +553,43 @@ impl Desktop {
                 ui.add_space(44.);
                 ui.vertical(|ui| {
                     ui.set_max_width(ui.available_width().min(form::WIDTH));
-                    self.settings_page(ui);
+                    self.settings_page(ui, current);
                 });
             });
         }
         if let Some(page) = target {
-            self.go(&ctx, page);
+            if page == "Sign out" {
+                self.logout(&ctx, false);
+            } else {
+                self.go(&ctx, Page::Settings(page));
+            }
         }
     }
 
-    fn settings_page(&mut self, ui: &mut Ui) {
-        self.status(ui);
+    fn settings_page(&mut self, ui: &mut Ui, page: &'static str) {
         let (hub, _) = self.session.as_ref().unwrap();
-        if SETTINGS[0].1.contains(&self.page) {
-            self.community.show(ui, hub, self.page);
+        if SETTINGS[0].1.contains(&page) {
+            self.community.show(ui, hub, page);
             return;
         }
-        form::title(ui, self.page);
+        form::title(ui, page);
         ui.add_space(8.);
         ui.spacing_mut().item_spacing.y = 0.;
         let mut changed = false;
         #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-        if self.page == "About" {
+        if page == "About" {
             changed = self.updates.settings(ui, &mut self.preferences.auto_update);
         }
-        changed |= self.preferences.show(ui, self.page);
+        changed |= self.preferences.show(ui, page);
         if changed {
+            self.restyle(ui.ctx());
             self.persist();
         }
     }
 
-    /// The Plex-style bar across the top: the logo, the main pages, the
-    /// Libraries menu, search and the account menu. Narrow windows fold the
-    /// pages into one Menu.
-    fn menu_bar(&mut self, ui: &mut Ui, screen: egui::Rect) {
-        let bar = egui::Rect::from_min_size(screen.min, vec2(screen.width(), BAR));
-        let p = ui.painter();
-        design::fade(p, bar.with_max_y(bar.bottom() + 26.), Color32::from_black_alpha(215), Color32::TRANSPARENT);
-        let mut ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(bar.shrink2(vec2(MARGIN, 0.)))
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        let ctx = ui.ctx().clone();
-        let wide = screen.width() >= 1000.;
-        let (icon, hit) = ui.allocate_exact_size(vec2(if wide { 160. } else { 40. }, 40.), egui::Sense::click());
-        design::logo(ui.painter(), egui::Rect::from_center_size(icon.left_center() + vec2(18., 0.), vec2(34., 34.)));
-        if wide {
-            ui.painter().text(
-                icon.left_center() + vec2(44., 0.),
-                egui::Align2::LEFT_CENTER,
-                "Couchmates",
-                design::title(21.),
-                Color32::WHITE,
-            );
-        }
-        if hit.on_hover_text("Home").clicked() {
-            self.go(&ctx, "Home");
-        }
-        ui.add_space(18.);
-        let unread = self.requests.unseen();
-        let home = self.page == "Home" && !self.listing_saved && self.selected_row.is_none() && !self.searching;
-        let mut open_row = None;
-        let mut target = None;
-        if screen.width() >= 860. {
-            if design::tab(&mut ui, "Home", home, false, false).clicked() {
-                target = Some("Home");
-            }
-            let libraries = design::tab(&mut ui, "Libraries", self.selected_row.is_some(), false, true);
-            egui::Popup::menu(&libraries).show(|ui| {
-                ui.set_min_width(220.);
-                for (i, row) in self.rows.iter().enumerate() {
-                    if ui.selectable_label(self.selected_row == Some(i), &row.title).clicked() {
-                        open_row = Some(i);
-                    }
-                }
-                if self.rows.is_empty() {
-                    ui.weak("No catalogs yet.");
-                }
-            });
-            for (name, page) in [("My list", "My list"), ("Requests", "Requests"), ("Watch together", "Watch together")]
-            {
-                let active = if page == "My list" { self.listing_saved } else { self.page == page };
-                if design::tab(&mut ui, name, active, page == "Requests" && unread, false).clicked() {
-                    target = Some(page);
-                }
-            }
-        } else {
-            let menu = design::tab(&mut ui, "Menu", false, unread, true);
-            egui::Popup::menu(&menu).show(|ui| {
-                for page in ["Home", "My list", "Requests", "Watch together"] {
-                    if ui.button(page).clicked() {
-                        target = Some(page);
-                    }
-                }
-                ui.separator();
-                for (i, row) in self.rows.iter().enumerate() {
-                    if ui.button(&row.title).clicked() {
-                        open_row = Some(i);
-                    }
-                }
-            });
-        }
-        let (mut name, mut picture) = (String::new(), None);
-        if let Some((hub, config)) = &self.session {
-            name = self.community.me(config).name.clone();
-            picture = self.community.picture(&ctx, hub, config);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let account = design::avatar(ui, &name, picture);
-            egui::Popup::menu(&account).show(|ui| {
-                const WIDTH: f32 = 220.;
-                ui.set_width(WIDTH);
-                ui.spacing_mut().item_spacing.y = 2.;
-                let (r, _) = ui.allocate_exact_size(vec2(WIDTH, 52.), egui::Sense::hover());
-                form::face(ui.painter(), r.left_center() + vec2(28., 0.), 17., &name, picture);
-                ui.painter().with_clip_rect(r).text(
-                    r.left_center() + vec2(56., 0.),
-                    egui::Align2::LEFT_CENTER,
-                    &name,
-                    design::title(16.),
-                    Color32::WHITE,
-                );
-                ui.separator();
-                let settings = SETTINGS.iter().flat_map(|(_, pages)| *pages).any(|p| *p == self.page);
-                for page in ["Profile", "Settings", "Sign out"] {
-                    let here = self.page == page || page == "Settings" && settings && self.page != "Profile";
-                    if form::entry(ui, page, here, WIDTH) {
-                        target = Some(page);
-                        ui.close();
-                    }
-                }
-            });
-            ui.add_space(6.);
-            let width = (ui.available_width() - 12.).clamp(140., 280.);
-            let field = design::search_pill(ui, &mut self.query, width);
-            if self.focus_search {
-                field.request_focus();
-                self.focus_search = false;
-            }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.query.trim().is_empty() {
-                let query = self.query.clone();
-                self.page = "Search";
-                self.browse(&ctx, query);
-                self.page = "Search";
-            }
-        });
-        if let Some(page) = target {
-            self.go(&ctx, page);
-        }
-        if let Some(i) = open_row {
-            self.clear_page();
-            self.selected_row = Some(i);
-        }
-    }
-
-    fn library(&mut self, ui: &mut Ui) {
-        let poster_width = f32::from(self.preferences.poster_width);
-        let mut selected = None;
-        let mut change = None;
-        let mut feature = None;
-        let mut together = false;
-        if self.searching && self.page == "Search" && self.selected_row.is_none() {
-            let count = self.rows.iter().map(|r| r.items.len()).sum::<usize>();
-            if count > 0 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(ACCENT, format!("{count} {}", if count == 1 { "title" } else { "titles" }));
-                    ui.weak("Check versions or request a title from its details.");
-                });
-            } else {
-                ui.weak("Searches your library, connected catalogs and Cinemeta.");
-            }
-        }
-        if let Some(i) = self.selected_row
-            && let Some(row) = self.rows.get(i)
-        {
-            ui.heading(&row.title);
-            if !row.genres.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    for genre in std::iter::once(None).chain(row.genres.iter().map(Some)) {
-                        if ui
-                            .selectable_label(row.genre.as_ref() == genre, genre.map_or("All genres", String::as_str))
-                            .clicked()
-                        {
-                            change = Some((i, row.clone(), Some(genre.cloned())));
-                        }
-                    }
-                });
-            }
-            if row.items.is_empty() {
-                ui.weak("No titles in this genre.");
-            }
-            if let Some(item) = grid(ui, &mut self.art, row.items.iter(), poster_width) {
-                selected = Some(item.clone());
-            }
-            if row.has_more && ui.button("Load more").clicked() {
-                change = Some((i, row.clone(), None));
-            }
-        } else if self.searching {
-            let mut seen = std::collections::HashSet::new();
-            let found = self.rows.iter().flat_map(|r| &r.items).filter(|i| seen.insert((&i.kind, &i.id)));
-            if let Some(item) = grid(ui, &mut self.art, found, poster_width) {
-                selected = Some(item.clone());
-            }
-        } else {
-            if self.at_home() {
-                let choices: Vec<_> =
-                    self.rows.iter().flat_map(|r| &r.items).filter(|i| i.background.is_some()).take(6).collect();
-                let choices = if choices.is_empty() {
-                    self.rows.iter().flat_map(|r| &r.items).take(1).collect()
-                } else {
-                    choices
-                };
-                let since = *self.featured_since.get_or_insert_with(std::time::Instant::now);
-                let turn = std::time::Duration::from_secs(9);
-                if since.elapsed() >= turn && choices.len() > 1 {
-                    self.featured = (self.featured + 1) % choices.len();
-                    self.featured_since = Some(std::time::Instant::now());
-                }
-                ui.ctx().request_repaint_after(turn.saturating_sub(since.elapsed()));
-                let before = self.featured;
-                let item = choices[self.featured % choices.len()];
-                match hero(ui, &mut self.art, item, &mut self.featured, choices.len()) {
-                    Some(Pick::Details) => selected = Some(item.clone()),
-                    Some(Pick::Play) => feature = Some((item.clone(), true)),
-                    Some(Pick::Request) => feature = Some((item.clone(), false)),
-                    Some(Pick::Together) => together = true,
-                    None => {}
-                }
-                if self.featured != before {
-                    self.featured_since = Some(std::time::Instant::now());
-                }
-                self.status(ui);
-            } else {
-                ui.add_space(BAR + 12.);
-                self.status(ui);
-            }
-            let continuing = Row::local(
-                "Continue watching",
-                self.history
-                    .continuing()
-                    .map(|item| {
-                        self.rows
-                            .iter()
-                            .flat_map(|r| &r.items)
-                            .find(|i| i.kind == item.kind && i.id == item.id)
-                            .unwrap_or(item)
-                            .clone()
-                    })
-                    .collect(),
-            );
-            let saved = Row::local("My list", self.saved.clone());
-            let mut shelves = Vec::new();
-            if self.listing_saved {
-                ui.heading("My list");
-            }
-            if !self.listing_saved && !self.searching && !continuing.items.is_empty() {
-                shelves.push((None, &continuing));
-            }
-            if self.listing_saved || (!self.searching && !saved.items.is_empty()) {
-                shelves.push((None, &saved));
-            }
-            if !self.listing_saved {
-                shelves.extend(self.rows.iter().enumerate().map(|(i, r)| (Some(i), r)));
-            }
-            if shelves.iter().all(|(_, r)| r.items.is_empty()) && self.task.is_none() && self.error.is_none() {
-                ui.label(if self.listing_saved {
-                    "Open a title and add it to My list."
-                } else if self.query.is_empty() && self.searching {
-                    "Enter a title to search your catalogs."
-                } else {
-                    "No titles found."
-                });
-            }
-            for (idx, row) in shelves.into_iter().filter(|(_, r)| !r.items.is_empty() || self.listing_saved) {
-                ui.add_space(22.);
-                if self.listing_saved {
-                    if let Some(item) = grid(ui, &mut self.art, row.items.iter(), poster_width) {
-                        selected = Some(item.clone());
-                    }
-                    continue;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&row.title).font(design::title(21.)).color(Color32::WHITE));
-                    if let Some(i) = idx
-                        && ui
-                            .add(
-                                egui::Label::new(RichText::new("See all  ›").color(palette::MUTED))
-                                    .sense(egui::Sense::click()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                    {
-                        self.selected_row = Some(i);
-                    }
-                });
-                ui.add_space(4.);
-                ScrollArea::horizontal().id_salt(("shelf", idx, &row.title)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for item in &row.items {
-                            if poster(ui, &mut self.art, item, poster_width) {
-                                selected = Some(item.clone());
-                            }
-                        }
-                    });
-                });
-            }
-        }
-        if let Some((i, row, filter)) = change {
-            self.start(ui.ctx(), async move {
-                let r = match filter {
-                    Some(genre) => row.filter(genre.as_deref()).await?,
-                    None => row.more().await?,
-                };
-                Ok(Update::Page(i, r))
-            });
-        }
-        if let Some(item) = selected {
-            self.start(ui.ctx(), async move {
-                let (item, videos) = item.full_details().await?;
-                Ok(Update::Videos(item, videos))
-            });
-        }
-        if together {
-            self.go(&ui.ctx().clone(), "Watch together");
-        }
-        match feature {
-            Some((item, true)) => self.start(ui.ctx(), async move {
-                let (item, videos) = item.full_details().await?;
-                let video = videos.iter().find(|v| v.season != Some(0)).or(videos.first()).cloned();
-                let video = video.ok_or("This title has nothing to play yet.")?;
-                let streams = video.streams().await?;
-                Ok(Update::Start(item, videos, video, streams))
-            }),
-            Some((item, false)) => self.request(&ui.ctx().clone(), &item, None),
-            None => {}
-        }
-    }
-
-    fn title(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        // Lent out while the page draws, so the page can use the rest of self.
-        let details = self.details.take().unwrap();
-        let (item, videos) = (&details.0, &details.1);
-        let mut dirty = false;
-        let mut play = None;
-        let mut play_video = None;
-        let mut fetch = None;
-        let mut request = None;
-        let mut leave = false;
-        let next = self.next_video(videos).cloned();
-        let w = ui.available_width();
-        let (area, _) = ui.allocate_exact_size(vec2(w, (w * 0.47).clamp(400., 640.)), egui::Sense::hover());
-        backdrop(ui, &mut self.art, item, area);
-        let mut back = ui.new_child(
-            egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(area.min + vec2(24., 18.), vec2(44., 44.))),
-        );
-        if design::round(&mut back, design::Glyph::Back, "Back (Esc)").clicked() {
-            leave = true;
-        }
-        let content = egui::Rect::from_min_max(
-            egui::pos2(area.left() + MARGIN, area.top() + area.height() * 0.26),
-            egui::pos2(area.left() + MARGIN + (w * 0.55).clamp(320., 720.).min(w - 2. * MARGIN), area.bottom() - 24.),
-        );
-        let mut info =
-            ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::bottom_up(egui::Align::Min)));
-        // Bottom up: the actions sit on the artwork's lower edge.
-        if !item.in_library && item.kind == "movie" {
-            info.label(RichText::new("Not in the library yet. A request goes to the admin.").color(palette::MUTED));
-        }
-        info.horizontal(|ui| {
-            let watching = next.as_ref().map(|v| (v, self.history.resume(&v.id).filter(|_| self.preferences.resume)));
-            if item.in_library
-                && let Some((video, resume)) = &watching
-            {
-                let label = match (resume, episode(video)) {
-                    (Some(p), _) => format!("Resume at {}", clock(*p)),
-                    (None, Some((s, e))) if item.kind != "movie" => format!("Play S{s} E{e}"),
-                    _ => "Play".into(),
-                };
-                if design::primary(ui, Some(design::Glyph::Play), &label).clicked() {
-                    play_video = Some((*video).clone());
-                }
-                let versions = design::secondary(ui, Some(design::Glyph::Versions), "Versions");
-                let known = self.versions.as_ref().filter(|(v, _)| v.id == video.id);
-                if versions.clicked() && known.is_none() {
-                    fetch = Some((*video).clone());
-                }
-                egui::Popup::menu(&versions).show(|ui| {
-                    ui.set_min_width(300.);
-                    match known {
-                        Some((_, streams)) if streams.is_empty() => {
-                            ui.weak("No supported versions.");
-                        }
-                        Some((_, streams)) => {
-                            for stream in streams {
-                                if ui.button(design::plain(&stream.title)).clicked() {
-                                    play = Some(((*video).clone(), stream.clone(), *resume));
-                                }
-                            }
-                        }
-                        None => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.weak("Finding versions…");
-                            });
-                        }
-                    }
-                });
-            } else if !item.in_library
-                && item.kind == "movie"
-                && design::primary(ui, Some(design::Glyph::Plus), "Request").clicked()
-            {
-                request = Some(None);
-            }
-            let index = self.saved.iter().position(|s| s.id == item.id && s.kind == item.kind);
-            let (icon, text) =
-                if index.is_some() { (design::Glyph::Check, "In my list") } else { (design::Glyph::Plus, "My list") };
-            if design::secondary(ui, Some(icon), text).clicked() {
-                if let Some(i) = index {
-                    self.saved.remove(i);
-                } else {
-                    self.saved.insert(0, item.clone());
-                }
-                dirty = true;
-            }
-        });
-        info.add_space(10.);
-        if !item.subtitle.is_empty() {
-            info.label(RichText::new(&item.subtitle).color(palette::MUTED));
-        }
-        info.add(
-            egui::Label::new(
-                RichText::new(&item.name).font(design::title((w * 0.045).clamp(32., 60.))).color(Color32::WHITE),
-            )
-            .truncate(),
-        );
-        info.label(RichText::new(if item.kind == "series" { "SERIES" } else { "MOVIE" }).color(ACCENT).strong());
-
-        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 0)).show(ui, |ui| {
-            ui.add_space(8.);
-            self.status(ui);
-            if !item.description.is_empty() {
-                ui.set_max_width(ui.available_width().min(900.));
-                ui.label(RichText::new(&item.description).size(16.));
-            }
-            if item.kind == "movie"
-                && let Some(video) = &next
-            {
-                let watched = self.history.watched(&video.id);
-                if ui.button(if watched { "Watched" } else { "Mark watched" }).clicked() {
-                    toggle_watched(&mut self.history, self.session.as_ref().unwrap().0.clone(), item, video, watched);
-                    dirty = true;
-                }
-            }
-            if item.kind != "movie" {
-                let seasons: std::collections::BTreeSet<_> = videos.iter().filter_map(|v| v.season).collect();
-                ui.add_space(14.);
-                ui.horizontal_wrapped(|ui| {
-                    for season in seasons {
-                        let name = if season == 0 { "Specials".to_owned() } else { format!("Season {season}") };
-                        if design::tab(ui, &name, self.season == Some(season), false, false).clicked() {
-                            self.season = Some(season);
-                        }
-                    }
-                });
-                for video in videos.iter().filter(|v| v.season == self.season || v.season.is_none()) {
-                    ui.add_space(6.);
-                    egui::Frame::NONE
-                        .fill(palette::CARD)
-                        .corner_radius(palette::RADIUS)
-                        .inner_margin(egui::Margin::same(14))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                let watched = self.history.watched(&video.id);
-                                ui.label(RichText::new(&video.title).strong().color(Color32::WHITE));
-                                if let Some(seconds) = self.history.resume(&video.id) {
-                                    ui.colored_label(ACCENT, format!("Resume at {}", clock(seconds)));
-                                } else if watched {
-                                    ui.colored_label(ACCENT, "Watched");
-                                }
-                                let air_date = video.released.as_deref().and_then(requests::release_date);
-                                let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
-                                if let Some(date) = air_date.filter(|d| d.timestamp() > now) {
-                                    ui.weak(format!("Airs {}", date.format("%d %b %Y")));
-                                    return;
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if episode(video).is_some() && ui.button("Request").clicked() {
-                                        request = Some(Some(video.clone()));
-                                    }
-                                    if ui.button(if watched { "Mark unwatched" } else { "Mark watched" }).clicked() {
-                                        toggle_watched(
-                                            &mut self.history,
-                                            self.session.as_ref().unwrap().0.clone(),
-                                            item,
-                                            video,
-                                            watched,
-                                        );
-                                        dirty = true;
-                                    }
-                                    if item.in_library
-                                        && ui
-                                            .add(
-                                                egui::Button::new(RichText::new("Play").color(palette::ON_ACCENT))
-                                                    .fill(ACCENT),
-                                            )
-                                            .clicked()
-                                    {
-                                        play_video = Some(video.clone());
-                                    }
-                                });
-                            });
-                            if !video.overview.is_empty() {
-                                ui.weak(&video.overview);
-                            }
-                        });
-                }
-            }
-            ui.add_space(16.);
-            self.credits.show(ui, item, &self.session.as_ref().unwrap().0, &mut self.art);
-        });
-        let item = item.clone();
-        self.details = Some(details);
-        if dirty {
-            self.persist();
-        }
-        if leave {
-            self.back(&ctx);
-            return;
-        }
-        if let Some((video, stream, resume)) = play {
-            self.play(item.clone(), video, &stream, resume);
-        }
-        if let Some(video) = play_video {
-            self.play_video(&ctx, video);
-        }
-        if let Some(video) = fetch {
-            self.autoplay = false;
-            self.start(&ctx, async move {
-                let streams = video.streams().await?;
-                Ok(Update::Versions(video, streams))
-            });
-        }
-        if let Some(video) = request {
-            self.request(&ctx, &item, video.as_ref());
-        }
-    }
-    fn back(&mut self, ctx: &egui::Context) {
-        self.error = None;
-        self.notice = None;
-        self.task = None;
-        self.versions = None;
-        self.autoplay = false;
-        if self.details.take().is_some()
-            || self.selected_row.take().is_some()
-            || std::mem::take(&mut self.listing_saved)
-        {
-            return;
-        }
-        if self.page != "Home" {
-            self.browse(ctx, String::new());
-        }
-    }
-
-    fn play(&mut self, item: Item, video: Video, stream: &Stream, resume: Option<f64>) {
+    fn play(&mut self, item: Item, video: Video, videos: Vec<Video>, choice: &Choice, resume: Option<f64>) {
         self.stop();
-        match Player::open_stream(stream) {
+        match Player::open_stream(&choice.stream) {
             Ok(mut player) => {
                 let mut prefs = self.preferences.clone();
                 prefs.normalize();
@@ -1159,6 +598,7 @@ impl Desktop {
                     player.smooth_motion(true);
                 }
                 player.preferences(&prefs.audio, &prefs.subtitles, prefs.scale as f64 / 100.);
+                player.choose_tracks(choice.audio, choice.subtitle);
                 let tracking =
                     report_for(&item, &video).map(|report| track(self.session.as_ref().unwrap().0.clone(), report));
                 #[cfg(windows)]
@@ -1167,6 +607,7 @@ impl Desktop {
                     overlay: Default::default(),
                     item,
                     video,
+                    videos,
                     player,
                     resume,
                     last_sample: None,
@@ -1188,6 +629,7 @@ impl Desktop {
                 && p.resume.is_none()
             {
                 self.history.save(&p.item.id, &p.video.id, p.item.clone(), pos, total);
+                self.history.label(&p.video.id, &p.video.label());
             }
             if self.preferences.remember_volume && p.last_sample.is_some() {
                 self.preferences.volume = p.ducked.unwrap_or_else(|| p.player.volume()).round().clamp(0., 100.) as u8;
@@ -1243,16 +685,10 @@ impl Desktop {
             Some(media_keys::Action::Previous) => p.player.seek_to(0.),
             _ => {}
         }
-        let next = self
-            .details
-            .as_ref()
-            .filter(|(item, _)| item.id == p.item.id && item.kind == "series" && self.room.code().is_none())
-            .and_then(|(_, videos)| {
-                videos
-                    .windows(2)
-                    .find(|pair| pair[0].id == p.video.id && pair[1].season != Some(0))
-                    .map(|pair| pair[1].clone())
-            });
+        let next = (p.item.kind == "series" && self.room.code().is_none())
+            .then(|| p.videos.windows(2).find(|v| v[0].id == p.video.id && v[1].season != Some(0)))
+            .flatten()
+            .map(|pair| pair[1].clone());
         p.overlay.next = next.is_some();
         let stop = transport::show(
             ui,
@@ -1274,11 +710,12 @@ impl Desktop {
                     && p.player.finished()
                     && !p.player.failed()))
         {
+            let (item, videos) = (p.item.clone(), std::mem::take(&mut p.videos));
             self.stop();
-            self.start(ui.ctx(), async move {
-                let streams = video.streams().await?;
-                Ok(Update::Next(video, streams))
-            });
+            if let Some(details) = &mut self.details {
+                details.show_season(video.season);
+            }
+            self.prepare(ui.ctx(), item, video, videos, true);
             return;
         }
         if self.voice.others_speaking() {
@@ -1301,6 +738,7 @@ impl Desktop {
                 }
             } else if pos > 0. {
                 self.history.save(&p.item.id, &p.video.id, p.item.clone(), pos, total);
+                self.history.label(&p.video.id, &p.video.label());
                 if let Some(tx) = &p.tracking {
                     let action = if p.player.paused() { "pause" } else { "start" };
                     tx.send_if_modified(|r| {
@@ -1350,7 +788,7 @@ impl Desktop {
         let open = self.room.tick(ctx, self.playing.as_mut().map(|p| (&p.item, &p.video, &mut p.player)));
         let code = self.room.code().map(str::to_owned);
         if code != self.voice_code {
-            self.guest = None;
+            self.guest = Job::default();
             self.voice.leave();
             self.voice_code = code.clone();
             if config.voice.available
@@ -1373,47 +811,30 @@ impl Desktop {
         self.friends.tick(ctx, hub, config, &self.preferences, &mut self.room, now);
         if let Some(media) = open {
             let config = config.clone();
-            let (tx, rx) = oneshot::channel();
-            self.guest = Some(rx);
-            let ctx = ctx.clone();
-            tokio::spawn(async move {
-                let result = async {
-                    let item = Item::lookup(&config, &media.kind, &media.id, &media.title).await?;
-                    let (item, videos) = item.full_details().await?;
-                    let video = videos
-                        .into_iter()
-                        .find(|v| v.id == media.stream_id)
-                        .ok_or("The shared episode is unavailable.")?;
-                    let stream = video.streams().await?.into_iter().next().ok_or("No matching stream.")?;
-                    Ok((item, video, stream))
-                }
-                .await;
-                let _ = tx.send(result);
-                ctx.request_repaint();
+            self.guest = Job::new(ctx, async move {
+                let item = Item::lookup(&config, &media.kind, &media.id, &media.title).await?;
+                let (item, videos) = item.full_details().await?;
+                let video =
+                    videos.into_iter().find(|v| v.id == media.stream_id).ok_or("The shared episode is unavailable.")?;
+                let stream = video.streams().await?.into_iter().next().ok_or("No matching stream.")?;
+                Ok((item, video, stream))
             });
         }
         if self.room.current_media().is_none() {
-            self.guest = None;
+            self.guest = Job::default();
         }
-        if let Some(rx) = self.guest.as_mut() {
-            let reply = match rx.try_recv() {
-                Ok(r) => r,
-                Err(oneshot::error::TryRecvError::Empty) => return,
-                Err(_) => Err("Could not resolve shared title.".into()),
-            };
-            self.guest = None;
-            match reply {
-                Ok((item, video, stream)) => {
-                    self.play(item, video, &stream, None);
-                    if self.playing.is_none() {
-                        self.room.unavailable();
-                    }
-                }
-                Err(e) => {
-                    self.error = Some(e);
+        match self.guest.take() {
+            Some(Ok((item, video, stream))) => {
+                self.play(item, video, Vec::new(), &Choice { stream, audio: None, subtitle: None }, None);
+                if self.playing.is_none() {
                     self.room.unavailable();
                 }
             }
+            Some(Err(e)) => {
+                toasts::error(ctx, e);
+                self.room.unavailable();
+            }
+            None => {}
         }
     }
 }
@@ -1469,177 +890,6 @@ fn track(hub: Hub, report: ScrobbleRequest) -> tokio::sync::watch::Sender<Scrobb
     });
     tx
 }
-fn clock(seconds: f64) -> String {
-    let s = seconds as u64;
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
-
-fn toggle_watched(history: &mut History<Item>, hub: Hub, item: &Item, video: &Video, watched: bool) {
-    if watched {
-        history.forget(&video.id);
-    } else {
-        history.save(&item.id, &video.id, item.clone(), 1., 1.);
-    }
-    if let Some(mut report) = report_for(item, video) {
-        report.action = if watched { "unwatched" } else { "watched" }.into();
-        report.progress = if watched { 0. } else { 100. };
-        tokio::spawn(async move {
-            let _ = hub.scrobble(&report).await;
-        });
-    }
-}
-
-fn poster(ui: &mut Ui, art: &mut Art, item: &Item, w: f32) -> bool {
-    ui.allocate_ui_with_layout(vec2(w, w * 1.5 + 44.), egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_width(w);
-        let (rect, hit) = ui.allocate_exact_size(vec2(w, w * 1.5), egui::Sense::click());
-        let hot = hit.hovered() || hit.has_focus();
-        if ui.is_rect_visible(rect) {
-            let radius = palette::RADIUS;
-            ui.painter().rect_filled(rect, radius, palette::CARD);
-            if let Some(url) = &item.poster {
-                art.paint_rounded(ui, rect, url, false, radius)
-            } else {
-                design::cover(ui, rect, &item.name);
-            }
-            if hot {
-                ui.painter().rect_stroke(rect, radius, (2.5, ACCENT), egui::StrokeKind::Inside);
-            }
-        }
-        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &item.name));
-        if hit.gained_focus() {
-            hit.scroll_to_me(None);
-        }
-        ui.add_space(2.);
-        let ink = if hot { Color32::WHITE } else { Color32::from_rgb(220, 222, 235) };
-        let name =
-            ui.add(egui::Label::new(RichText::new(&item.name).color(ink)).truncate().sense(egui::Sense::click()));
-        if let Some(year) = &item.year {
-            ui.label(RichText::new(year).small().color(palette::FAINT));
-        }
-        name.clicked() || hit.clicked()
-    })
-    .inner
-}
-
-/// Posters wrapped into as many columns as fit.
-fn grid<'a>(ui: &mut Ui, art: &mut Art, items: impl Iterator<Item = &'a Item>, w: f32) -> Option<&'a Item> {
-    let cols = ((ui.available_width() + 12.) / (w + 12.)).floor().max(1.) as usize;
-    let items: Vec<_> = items.collect();
-    let mut picked = None;
-    for group in items.chunks(cols) {
-        ui.horizontal(|ui| {
-            for item in group {
-                if poster(ui, art, item, w) {
-                    picked = Some(*item);
-                }
-            }
-        });
-        ui.add_space(6.);
-    }
-    picked
-}
-
-enum Pick {
-    Details,
-    Play,
-    Request,
-    Together,
-}
-
-/// A title's artwork across the whole window, darkened on the left and the
-/// bottom so text reads over it and the page below blends in.
-fn backdrop(ui: &Ui, art: &mut Art, item: &Item, rect: egui::Rect) {
-    if let Some(url) = item.background.as_ref().or(item.poster.as_ref()) {
-        art.paint(ui, rect, url, true);
-    } else {
-        design::landscape(ui, rect);
-    }
-    let p = ui.painter();
-    let left = rect.with_max_x(rect.left() + rect.width() * 0.7);
-    design::fade_across(p, left, Color32::from_black_alpha(215), Color32::TRANSPARENT);
-    let low = rect.with_min_y(rect.bottom() - rect.height() * 0.4);
-    design::fade(p, low, Color32::TRANSPARENT, BASE);
-    let top = rect.with_max_y(rect.top() + 110.);
-    design::fade(p, top, Color32::from_black_alpha(150), Color32::TRANSPARENT);
-}
-
-/// The home page's featured banner, edge to edge under the menu bar.
-fn hero(ui: &mut Ui, art: &mut Art, item: &Item, index: &mut usize, count: usize) -> Option<Pick> {
-    let w = ui.available_width();
-    let full = (w * 0.44).clamp(380., 600.);
-    let (space, _) = ui.allocate_exact_size(vec2(w, full - BAR - 12.), egui::Sense::hover());
-    let rect = egui::Rect::from_min_max(
-        egui::pos2(space.left() - MARGIN, space.top() - BAR - 12.),
-        egui::pos2(space.right() + MARGIN, space.bottom()),
-    );
-    backdrop(ui, art, item, rect);
-    let width = (w * 0.5).clamp(320., 640.);
-    let content = egui::Rect::from_min_max(
-        egui::pos2(space.left(), rect.top() + BAR + 20.),
-        egui::pos2(space.left() + width, space.bottom() - 30.),
-    );
-    let mut ui =
-        ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::bottom_up(egui::Align::Min)));
-    let mut pick = None;
-    ui.horizontal(|ui| {
-        if item.in_library {
-            if design::primary(ui, Some(design::Glyph::Play), "Play").clicked() {
-                pick = Some(Pick::Play);
-            }
-        } else if item.kind == "movie" && design::primary(ui, Some(design::Glyph::Plus), "Request").clicked() {
-            pick = Some(Pick::Request);
-        }
-        if design::secondary(ui, Some(design::Glyph::Info), "Details").clicked() {
-            pick = Some(Pick::Details);
-        }
-        if design::secondary(ui, Some(design::Glyph::People), "Watch together").clicked() {
-            pick = Some(Pick::Together);
-        }
-    });
-    ui.add_space(10.);
-    if !item.description.is_empty() {
-        let mut job = egui::text::LayoutJob::single_section(
-            item.description.clone(),
-            egui::TextFormat::simple(egui::FontId::proportional(15.5), Color32::from_rgb(215, 218, 232)),
-        );
-        job.wrap.max_rows = 3;
-        job.wrap.max_width = width;
-        ui.label(job);
-    }
-    if !item.subtitle.is_empty() {
-        ui.label(RichText::new(&item.subtitle).color(palette::MUTED));
-    }
-    ui.add(
-        egui::Label::new(
-            RichText::new(&item.name).font(design::title((w * 0.048).clamp(34., 64.))).color(Color32::WHITE),
-        )
-        .truncate(),
-    )
-    .on_hover_text(&item.name);
-    ui.label(RichText::new(if item.kind == "series" { "SERIES" } else { "MOVIE" }).color(ACCENT).strong());
-    if count > 1 {
-        let (dash, gap) = (24., 6.);
-        let total = count as f32 * (dash + gap) - gap;
-        let y = space.bottom() - 40.;
-        for i in 0..count {
-            let x = space.right() - total + i as f32 * (dash + gap);
-            let hit_rect = egui::Rect::from_min_size(egui::pos2(x, y - 8.), vec2(dash, 16.));
-            let hit = ui.interact(hit_rect, ui.scope_id().with(("hero-dash", i)), egui::Sense::click());
-            let on = i == *index % count;
-            let ink = if on { Color32::WHITE } else { Color32::from_white_alpha(if hit.hovered() { 150 } else { 70 }) };
-            ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x, y - 2.), vec2(dash, 4.)), 2., ink);
-            if hit.on_hover_text(format!("Title {} of {count}", i + 1)).clicked() {
-                *index = i;
-            }
-        }
-    }
-    pick
-}
 
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
@@ -1656,19 +906,24 @@ impl eframe::App for Desktop {
         self.updates.close(self.preferences.auto_update);
     }
 }
+
 impl Desktop {
     fn render(&mut self, ui: &mut Ui) {
         self.receive(ui.ctx());
-        ui.painter().rect_filled(ui.max_rect(), 0., BASE);
         if self.session.as_ref().is_some_and(|(h, _)| h.revoked()) {
-            self.logout(true);
+            self.logout(&ui.ctx().clone(), true);
         }
         if self.session.is_none() {
+            ui.painter().rect_filled(ui.max_rect(), 0., palette::background());
             match self.restoring {
-                Some(since) => Self::opening(ui, since),
+                Some(since) => login::opening(ui, since),
                 None => self.login(ui),
             }
             return;
+        }
+        // What went wrong while saving or playing, from anywhere.
+        if let Some(error) = self.error.take() {
+            toasts::error(ui.ctx(), error);
         }
         self.friends.keys(ui.ctx());
         self.social(ui.ctx());
@@ -1679,87 +934,172 @@ impl Desktop {
         }
         // Full screen belongs to the player. It stays on while the next
         // episode is opening, and ends once nothing is about to play.
-        if self.task.is_none() && ui.input(|i| i.viewport().fullscreen == Some(true)) {
+        if self.opening.is_none() && ui.input(|i| i.viewport().fullscreen == Some(true)) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
-        // Escape closes an open menu before it leaves the page.
-        let menu = egui::Popup::is_any_open(ui.ctx()) || self.requests.dialog_open();
-        if ui.input(|i| {
-            i.key_pressed(egui::Key::Escape) && !menu
+        self.keys(ui);
+        self.pages(ui);
+        self.sheets(ui.ctx());
+        let ctx = ui.ctx().clone();
+        self.requests.show_dialog(&ctx, &self.session.as_ref().unwrap().0, &mut self.art);
+        match self.requests.take_open() {
+            Some(requests::Open::Title(item)) => self.open(&ctx, item),
+            Some(requests::Open::Play(item, videos, video)) => self.play_video(&ctx, item, video, videos, None),
+            None => {}
+        }
+    }
+
+    fn keys(&mut self, ui: &Ui) {
+        // Escape closes what is open over the page before it leaves the page.
+        let over = egui::Popup::is_any_open(ui.ctx())
+            || self.drawer
+            || self.party_panel
+            || self.opening.is_some()
+            || self.requests.dialog_open();
+        let back = ui.input_mut(|i| {
+            i.key_pressed(egui::Key::Escape) && !over
                 || i.pointer.button_clicked(egui::PointerButton::Extra1)
-                || i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)
-        }) {
+                || i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)
+        });
+        if back {
             self.back(ui.ctx());
         }
-        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
-            self.focus_search = true;
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            self.go(ui.ctx(), Page::Search);
+            self.search.focus = true;
         }
+    }
+
+    /// The open page with the menu bar over it.
+    fn pages(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
-        // The featured banner and a title's artwork run under the menu bar.
-        let under_bar = self.details.is_some() || self.at_home();
-        let mut pane = ui.new_child(egui::UiBuilder::new().max_rect(screen));
+        let narrow = screen.width() < bar::NARROW;
+        let tint = match (&self.details, &self.page) {
+            (Some(details), _) => details.tint(),
+            (None, Page::Home) if self.preferences.backdrops => self.featured.tint,
+            _ => None,
+        };
+        let over = if self.details.is_some() { "title" } else { "pages" };
+        let goal = tint.filter(|_| !self.preferences.black).unwrap_or(palette::background());
+        self.shade = motion::color(&ctx, ("page", over), goal, 0.9);
+        ui.painter().rect_filled(screen, 0., self.shade);
+        if self.details.is_some() {
+            self.title(ui);
+            return;
+        }
+
+        self.top = if narrow { bar::NARROW_BAR } else { bar::BAR };
+        let t = motion::appear(&ctx, ("visit", self.visit), 0.28);
+        let gutter = palette::gutter(screen.width());
+        let mut pane = ui.new_child(UiBuilder::new().max_rect(screen));
         pane.set_clip_rect(screen);
-        if self.page == "Requests" && self.details.is_none() {
+        pane.multiply_opacity(t);
+        let page = self.page.clone();
+        if page == Page::Requests {
             // Its title and tabs stay put while its lists scroll.
-            pane.add_space(BAR);
+            pane.add_space(self.top + 12. * (1. - t));
             let (hub, config) = self.session.as_ref().unwrap();
             let width = f32::from(self.preferences.poster_width);
             self.requests.page(&mut pane, hub, config, &mut self.art, width);
-            self.menu_bar(ui, screen);
-            self.after_page(ui.ctx());
-            return;
-        }
-        ScrollArea::vertical()
-            .id_salt((self.page, self.details.is_some(), self.selected_row, self.listing_saved))
-            .auto_shrink(false)
-            .show(&mut pane, |ui| {
-                if !under_bar {
-                    ui.add_space(BAR + 12.);
+        } else {
+            let out = ScrollArea::vertical().id_salt(("page", self.visit)).auto_shrink(false).show(&mut pane, |ui| {
+                if t < 1. {
+                    ui.add_space(12. * (1. - t));
                 }
-                let side = if self.details.is_some() { 0. } else { MARGIN };
-                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side as i8, 0)).show(ui, |ui| {
-                    if SETTINGS.iter().any(|(_, pages)| pages.contains(&self.page)) {
-                        self.settings(ui);
-                        ui.add_space(40.);
-                        return;
-                    }
-                    if !under_bar {
-                        self.status(ui);
-                    }
-                    let (_, config) = self.session.as_ref().unwrap();
-                    match self.page {
-                        "Watch together" => {
-                            self.room.panel(ui, config);
-                            self.voice.ui(ui);
+                if page == Page::Home {
+                    self.home(ui);
+                    return;
+                }
+                ui.add_space(self.top);
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(gutter as i8, 0)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match page {
+                        Page::Settings(name) => {
+                            ui.add_space(12.);
+                            self.settings(ui, name);
+                            ui.add_space(40.);
                         }
-                        _ if self.details.is_some() => self.title(ui),
-                        _ => self.library(ui),
+                        Page::Search => self.lay(ui, Self::search),
+                        Page::MyList => self.lay(ui, Self::my_list),
+                        Page::Library(_) => self.lay(ui, Self::catalog),
+                        Page::Home | Page::Requests => {}
                     }
-                    ui.add_space(40.);
                 });
             });
-        if self.details.is_none() {
-            self.menu_bar(ui, screen);
+            self.scrolled = out.state.clamped_offset().y > 24.;
         }
-        self.after_page(ui.ctx());
+
+        #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+        self.updates.banner(ui, screen.with_min_y(screen.top() + self.top), page == Page::Settings("About"));
+        let go = if narrow {
+            self.narrow_bar(ui, screen);
+            self.drawer(&ctx, screen)
+        } else {
+            self.drawer = false;
+            let solid = self.scrolled || page != Page::Home;
+            self.menu_bar(ui, screen, solid)
+        };
+        match go {
+            Some(bar::Go::Page(page)) => self.go(&ctx, page),
+            Some(bar::Go::Party) => self.party_panel = true,
+            Some(bar::Go::Refresh) => self.refresh(&ctx),
+            Some(bar::Go::SignOut) => self.logout(&ctx, false),
+            None => {}
+        }
     }
 
-    /// The request dialog, and what it, a notice or the Requests page opened.
-    fn after_page(&mut self, ctx: &egui::Context) {
-        self.requests.show_dialog(ctx, &self.session.as_ref().unwrap().0, &mut self.art);
-        match self.requests.take_open() {
-            Some(requests::Open::Title(item)) => {
-                self.clear_page();
-                self.start(ctx, async move {
-                    let found = item.look_up().await?;
-                    Ok(Update::Videos(found.item, found.videos))
+    /// Draw a page that sets its own distances.
+    fn lay(&mut self, ui: &mut Ui, page: fn(&mut Self, &mut Ui)) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            page(self, ui);
+        });
+    }
+
+    /// What slides in over the page: the version to play, and the watch room.
+    fn sheets(&mut self, ctx: &egui::Context) {
+        if let Some(opening) = &self.opening {
+            if opening.streams.busy() {
+                let modal = egui::Modal::new(egui::Id::unique("opening")).frame(egui::Frame::NONE).show(ctx, |ui| {
+                    ui.add(egui::Spinner::new().size(36.).color(palette::accent()));
                 });
+                if modal.should_close() {
+                    self.opening = None;
+                }
+                return;
             }
-            Some(requests::Open::Play(item, videos, video)) => self.start(ctx, async move {
-                let streams = video.streams().await?;
-                Ok(Update::Start(item, videos, video, streams))
-            }),
-            None => {}
+            let mut picked = None;
+            let closed = couchmates_desktop::sheet::show(ctx, "versions", 640., |ui| {
+                couchmates_desktop::sheet::title(ui, "Choose a version");
+                for (i, stream) in opening.choices.iter().enumerate() {
+                    let facts = &stream.facts;
+                    let note = [&facts.file, &facts.video, &facts.audio, &facts.language, &facts.size];
+                    let note = note.into_iter().flatten().cloned().collect::<Vec<_>>().join("  ·  ");
+                    if couchmates_desktop::sheet::choice(ui, &design::plain(&stream.label), &note) {
+                        picked = Some(i);
+                    }
+                }
+            });
+            if picked.is_some() || closed {
+                let Some(Opening { item, video, videos, mut choices, .. }) = self.opening.take() else { return };
+                if let Some(i) = picked {
+                    let choice = Choice { stream: choices.swap_remove(i), audio: None, subtitle: None };
+                    let resume = self.resume_point(&video);
+                    self.play(item, video, videos, &choice, resume);
+                }
+            }
+            return;
+        }
+        if self.party_panel {
+            let config = &self.session.as_ref().unwrap().1;
+            let closed = couchmates_desktop::sheet::show(ctx, "party", 640., |ui| {
+                self.room.panel(ui, config);
+                self.voice.ui(ui);
+            });
+            if closed {
+                self.party_panel = false;
+            }
         }
     }
 }
@@ -1768,20 +1108,16 @@ impl Desktop {
 mod tests {
     use super::*;
 
-    #[test]
-    fn elapsed_time() {
-        assert_eq!(clock(8.), "0:08");
-        assert_eq!(clock(3599.99), "59:59");
-        assert_eq!(clock(3601.), "1:00:01");
-    }
-
     #[tokio::test]
     async fn sign_in_frame_masks_password() {
-        let mut app = Desktop { password: "never-display-this".into(), ..Desktop::default() };
+        let mut app = Desktop::default();
+        app.sign_in.password = "never-display-this".into();
         let ctx = egui::Context::default();
         fonts::install(&ctx);
-        for size in [vec2(600., 460.), vec2(1160., 740.)] {
+        // The form fades in, so look at it once that is over.
+        for (time, size) in [(0., vec2(600., 460.)), (1., vec2(600., 460.)), (2., vec2(1160., 740.))] {
             let input = egui::RawInput {
+                time: Some(time),
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
             };
@@ -1795,8 +1131,8 @@ mod tests {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert!(text.contains(&"Sign in"));
-            assert!(!text.iter().any(|s| s.contains(&app.password)));
+            assert!(time == 0. || text.contains(&"Sign in"));
+            assert!(!text.iter().any(|s| s.contains(&app.sign_in.password)));
         }
     }
 
@@ -1804,25 +1140,29 @@ mod tests {
     async fn saved_sign_in_never_flashes_the_form() {
         let ctx = egui::Context::default();
         fonts::install(&ctx);
-        let shows_form = |app: &mut Desktop| {
+        let shows_form = |app: &mut Desktop, time: f64| {
             let input = egui::RawInput {
+                time: Some(time),
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1160., 740.))),
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| app.render(ui));
             output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
-            output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Welcome back"))
+            output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Sign in"))
         };
-        let (answer, task) = oneshot::channel();
+        let (answer, question) = tokio::sync::oneshot::channel();
+        let task = Job::new(&ctx, async move { question.await.expect("an answer") });
         let now = std::time::Instant::now();
-        let mut app = Desktop { restoring: Some(now), task: Some(task), ..Desktop::default() };
-        assert!(!shows_form(&mut app));
+        let mut app = Desktop { restoring: Some(now), task, ..Desktop::default() };
+        assert!(!shows_form(&mut app, 0.));
         app.restoring = now.checked_sub(Duration::from_secs(5));
-        assert!(!shows_form(&mut app));
+        assert!(!shows_form(&mut app, 1.));
         // A refused or failed check falls back to the form, with the reason.
         assert!(answer.send(Err("offline".into())).is_ok());
-        assert!(shows_form(&mut app));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        shows_form(&mut app, 2.);
+        assert!(shows_form(&mut app, 3.));
         assert_eq!(app.error.as_deref(), Some("offline"));
     }
 
@@ -1833,7 +1173,7 @@ mod tests {
         design::theme(&ctx);
         for size in [vec2(600., 460.), vec2(1160., 740.)] {
             for page in SETTINGS[1].1 {
-                let mut app = Desktop { page, ..Desktop::default() };
+                let mut app = Desktop { page: Page::Settings(page), ..Desktop::default() };
                 app.preferences.volume = 72;
                 app.preferences.remember_volume = false;
                 let before = app.preferences.clone();
@@ -1853,19 +1193,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replaced_and_cancelled_results_do_not_overwrite_new_page() {
+    async fn back_returns_through_the_pages() {
         let mut app = Desktop::default();
         let ctx = egui::Context::default();
-        app.start(&ctx, async { Err("stale".into()) });
+        app.go(&ctx, Page::Library("Movies · New".into()));
+        app.go(&ctx, Page::Settings("Appearance"));
+        app.go(&ctx, Page::Settings("Playback"));
+        app.back(&ctx);
+        assert_eq!(app.page, Page::Library("Movies · New".into()));
+        app.back(&ctx);
+        app.back(&ctx);
+        assert_eq!(app.page, Page::Home);
+        app.go(&ctx, Page::Search);
+        app.go(&ctx, Page::Home);
+        assert!(app.trail.is_empty());
+    }
+
+    #[tokio::test]
+    async fn newer_work_replaces_older() {
+        let ctx = egui::Context::default();
+        let mut job = Job::new(&ctx, async { "stale" });
         tokio::task::yield_now().await;
-        app.start(&ctx, async { Err("current".into()) });
-        tokio::task::yield_now().await;
-        app.receive(&ctx);
-        assert_eq!(app.error.as_deref(), Some("current"));
-        app.start(&ctx, async { Err("cancelled".into()) });
-        app.clear_page();
-        tokio::task::yield_now().await;
-        app.receive(&ctx);
-        assert!(app.error.is_none());
+        assert!(job.busy());
+        job = Job::new(&ctx, async { "current" });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(job.take(), Some("current"));
+        assert!(!job.busy() && job.take().is_none());
     }
 }

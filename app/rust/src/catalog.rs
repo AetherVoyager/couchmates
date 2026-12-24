@@ -5,7 +5,7 @@ mod credits;
 mod facts;
 mod lookup;
 use couchmates_core::api::AppConfig;
-pub use credits::CreditPanel;
+pub use credits::{CreditPanel, youtube};
 pub use facts::Facts;
 pub use lookup::{Arrived, Lookup, Wanted, arrived, requestable};
 use reqwest::Client;
@@ -17,7 +17,12 @@ use url::Url;
 
 #[derive(Clone)]
 pub struct Row {
+    /// The kind and the name, because servers give their film and show
+    /// catalogs the same names.
     pub title: String,
+    pub name: String,
+    /// What it lists: Movies, Shows or another kind of title.
+    pub group: String,
     pub items: Vec<Item>,
     pub genres: Vec<String>,
     pub genre: Option<String>,
@@ -334,18 +339,24 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
                 continue;
             }
             let label = match kind {
-                "movie" => "Movies",
-                "series" => "Shows",
-                other => other,
+                "movie" => "Movies".to_owned(),
+                "series" => "Shows".to_owned(),
+                other => {
+                    let mut letters = other.chars();
+                    letters.next().map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
+                }
             };
-            let mut title = format!("{label} · {}", field(c, "name").unwrap_or(id));
+            let mut name = field(c, "name").unwrap_or(id).to_owned();
+            let mut title = format!("{label} · {name}");
             if !names.insert(title.clone())
                 && let Some(n) = &source.extra_name
             {
-                title.push_str(&format!(" ({n})"));
+                let source = format!(" ({n})");
+                title.push_str(&source);
+                name.push_str(&source);
             }
             let endpoint = source.endpoint("catalog", kind, id, query);
-            let mut row = Row::local(&title, vec![]);
+            let mut row = Row { name, group: label.clone(), ..Row::local(&title, vec![]) };
             if query.is_none() {
                 row.genres = list(&c["extra"])
                     .iter()
@@ -427,7 +438,16 @@ async fn browse(config: &AppConfig, query: Option<&str>) -> Result<Vec<Row>, Str
 
 impl Row {
     pub fn local(title: &str, items: Vec<Item>) -> Self {
-        Self { title: title.into(), items, genres: Vec::new(), genre: None, has_more: false, catalog: None }
+        Self {
+            title: title.into(),
+            name: title.into(),
+            group: String::new(),
+            items,
+            genres: Vec::new(),
+            genre: None,
+            has_more: false,
+            catalog: None,
+        }
     }
 
     pub async fn more(&self) -> Result<Self, String> {

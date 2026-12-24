@@ -66,7 +66,7 @@ pub fn glass(ui: &mut Ui, icon: char, text: &str) -> Response {
         ink: Color32::WHITE,
         edge: Color32::from_white_alpha(56),
         hover: Color32::from_white_alpha(22),
-        height: 50.,
+        height: 42.,
         icon: 22.,
         pad: [18., 22., 22.],
         font: fonts::semibold(16.),

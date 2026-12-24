@@ -27,6 +27,10 @@ pub struct Preferences {
     pub share_activity: bool,
     /// The last emoji picked, newest first.
     pub recent_emoji: Vec<String>,
+    /// The accent colour, as 0xRRGGBB.
+    pub accent: u32,
+    /// Black pages, for OLED screens.
+    pub black: bool,
 }
 
 impl Default for Preferences {
@@ -42,12 +46,14 @@ impl Default for Preferences {
             subtitles: String::new(),
             scale: 100,
             duck: 40,
-            poster_width: 142,
+            poster_width: 150,
             backdrops: true,
             show_bubble: true,
             bubble_in_player: true,
             share_activity: true,
             recent_emoji: Vec::new(),
+            accent: palette::ACCENTS[0].1,
+            black: false,
         }
     }
 }
@@ -56,7 +62,11 @@ impl Preferences {
         self.volume = self.volume.min(100);
         self.duck = self.duck.min(100);
         self.scale = self.scale.clamp(50, 250);
-        self.poster_width = self.poster_width.clamp(108, 190);
+        // The nearest size on offer; earlier versions had their own three.
+        self.poster_width = [120, 150, 190].into_iter().min_by_key(|w| self.poster_width.abs_diff(*w)).unwrap();
+        if !palette::ACCENTS.iter().any(|(_, value)| *value == self.accent) {
+            self.accent = palette::ACCENTS[0].1;
+        }
         for value in [&mut self.audio, &mut self.subtitles] {
             *value = value
                 .split(',')
@@ -79,7 +89,7 @@ impl Preferences {
                     &mut self.backdrops,
                 );
                 form::row(ui, "Poster size", "", |ui| {
-                    form::choices(ui, &mut self.poster_width, &[(112, "Small"), (142, "Medium"), (178, "Large")]);
+                    form::choices(ui, &mut self.poster_width, &[(120, "Small"), (150, "Medium"), (190, "Large")]);
                 });
             }
             "Playback" => {

@@ -1,10 +1,8 @@
-//! The overview stays interactive while the Hub and public metadata service
-//! fill gaps in the catalog credits. Cancel obsolete requests on title changes.
+//! Who is in a title and who made it. The Hub and the public metadata service
+//! fill gaps in the catalog's credits; a newer title cancels the older request.
 use super::*;
-use crate::{art::Art, hub::Hub};
+use crate::{hub::Hub, work::Job};
 use couchmates_core::api::{CastMember, Credits, Extra};
-use eframe::egui::{self, RichText, Ui, vec2};
-use tokio::sync::oneshot;
 
 #[derive(Default, Clone)]
 pub(super) struct Metadata {
@@ -20,9 +18,16 @@ pub(super) struct Metadata {
 fn imdb(id: &str) -> bool {
     id.strip_prefix("tt").is_some_and(|d| (5..=12).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
 }
-fn youtube(id: &str) -> Option<String> {
+/// The page of a trailer.
+pub fn youtube(id: &str) -> Option<String> {
     (id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
         .then(|| format!("https://www.youtube.com/watch?v={id}"))
+}
+impl Item {
+    /// The IMDb id, when the catalog gives one.
+    pub fn imdb(&self) -> Option<&str> {
+        self.credits.imdb.as_deref().or_else(|| imdb(&self.id).then_some(&self.id))
+    }
 }
 impl Metadata {
     pub(super) fn update(&mut self, m: &Value) {
@@ -124,112 +129,29 @@ async fn load(item: Item, hub: Hub) -> Credits {
     result
 }
 
+/// The people behind the open title and its trailers. The catalog's own names
+/// show at once, while the Hub's are on their way.
 #[derive(Default)]
 pub struct CreditPanel {
     key: Option<(String, String)>,
-    pending: Option<oneshot::Receiver<Credits>>,
+    pending: Job<Credits>,
     current: Option<Credits>,
 }
 
 impl CreditPanel {
-    pub fn show(&mut self, ui: &mut Ui, item: &Item, hub: &Hub, art: &mut Art) {
+    pub fn of(&mut self, ctx: &eframe::egui::Context, item: &Item, hub: &Hub) -> &Credits {
         if !self.key.as_ref().is_some_and(|(kind, id)| kind == &item.kind && id == &item.id) {
             self.key = Some((item.kind.clone(), item.id.clone()));
-            self.current = Some(item.credits.fallback(&item.cast));
-            let (mut tx, rx) = oneshot::channel();
-            self.pending = Some(rx);
-            let ctx = ui.ctx().clone();
-            let (item, hub) = (item.clone(), hub.clone());
-            tokio::spawn(async move {
-                tokio::select! {
-                    _=tx.closed()=>(),
-                    credits=load(item,hub)=>{let _=tx.send(credits);ctx.request_repaint();}
-                }
-            });
+            self.current = None;
+            self.pending = Job::new(ctx, load(item.clone(), hub.clone()));
         }
-        if let Some(rx) = &mut self.pending {
-            match rx.try_recv() {
-                Ok(c) => {
-                    self.current = Some(c);
-                    self.pending = None;
-                }
-                Err(oneshot::error::TryRecvError::Closed) => self.pending = None,
-                Err(_) => (),
-            }
+        if let Some(credits) = self.pending.take() {
+            self.current = Some(credits);
         }
-        let Some(c) = &self.current else { return };
-        ui.add_space(12.);
-        if let Some(line) = &c.tagline {
-            ui.label(RichText::new(line).italics().size(19.));
-        }
-        if !c.cast.is_empty() {
-            ui.heading("Cast");
-            egui::ScrollArea::horizontal().id_salt(("cast", &self.key)).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    for actor in &c.cast {
-                        ui.vertical(|ui| {
-                            ui.set_width(116.);
-                            let (rect, _) = ui.allocate_exact_size(vec2(116., 116.), egui::Sense::hover());
-                            if let Some(url) =
-                                actor.photo.as_deref().filter(|url| url.starts_with("https://image.tmdb.org/"))
-                            {
-                                art.paint(ui, rect, url, false);
-                            } else {
-                                ui.painter().rect_filled(rect, 6., egui::Color32::from_rgb(40, 45, 58));
-                                let initials: String =
-                                    actor.name.split_whitespace().filter_map(|s| s.chars().next()).take(2).collect();
-                                ui.painter().text(
-                                    rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    initials,
-                                    egui::FontId::proportional(30.),
-                                    ui.visuals().text_color(),
-                                );
-                            }
-                            ui.label(RichText::new(&actor.name).strong());
-                            if let Some(role) = &actor.character {
-                                ui.weak(role);
-                            }
-                        });
-                    }
-                });
-            });
-        }
-        let series = item.kind == "series";
-        let labels = [
-            (if series { "Created by" } else { "Directed by" }, c.directors.join(", ")),
-            ("Writers", c.writers.join(", ")),
-            (if series { "Network" } else { "Studio" }, c.studios.join(", ")),
-            ("Country", c.countries.join(", ")),
-            (if series { "First aired" } else { "Released" }, c.released.clone().unwrap_or_default()),
-            ("Rating", c.certification.clone().unwrap_or_default()),
-        ];
-        let available = ui.available_width();
-        let columns = ((available + 12.) / 212.).floor().clamp(1., 3.);
-        ui.horizontal_wrapped(|ui| {
-            for (label, text) in labels.iter().filter(|(_, s)| !s.is_empty()) {
-                ui.vertical(|ui| {
-                    ui.set_width((available + 12.) / columns - 12.);
-                    ui.weak(*label);
-                    ui.label(text);
-                });
-            }
-        });
-        let extras = c.videos.iter().filter_map(|v| youtube(&v.youtube).map(|url| (v, url))).collect::<Vec<_>>();
-        if !extras.is_empty() {
-            ui.add_space(8.);
-            ui.heading("Trailers & extras");
-            ui.horizontal_wrapped(|ui| {
-                for (i, (video, url)) in extras.into_iter().enumerate() {
-                    let text =
-                        if video.name.is_empty() { format!("{} {}", video.kind, i + 1) } else { video.name.clone() };
-                    ui.hyperlink_to(text, url).on_hover_text("Open on YouTube");
-                }
-            });
-        }
-        if self.pending.is_some() {
-            ui.weak("Loading credits…");
-        }
+        let current = self.current.get_or_insert_with(|| item.credits.fallback(&item.cast));
+        // Only well-formed ids become links.
+        current.videos.retain(|v| youtube(&v.youtube).is_some());
+        current
     }
 }
 

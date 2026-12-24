@@ -3,12 +3,13 @@
 //! keyboard focus, its picture a little more.
 use crate::{
     art::{Art, Kind, Look},
-    buttons, fonts, icons, palette,
+    buttons, fonts, icons, motion, palette,
 };
 use eframe::{
     egui::{
-        Align, Align2, Color32, CursorIcon, FontId, Galley, Layout, Painter, Pos2, Rect, Response, Role, Sense, Shadow,
-        Spinner, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, text::LayoutJob, vec2,
+        Align, Align2, Color32, CursorIcon, FontId, Galley, Id, Layout, Painter, Pos2, Rect, Response, Role,
+        ScrollArea, Sense, Shadow, Spinner, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, lerp, pos2,
+        scroll_area::ScrollBarVisibility, text::LayoutJob, vec2,
     },
     epaint::Mesh,
 };
@@ -314,4 +315,152 @@ pub fn waiting(ui: &mut Ui) {
     let bottom = ui.ctx().content_rect().bottom();
     let (r, _) = ui.allocate_exact_size(vec2(area.width(), (bottom - area.top() - 24.).max(120.)), Sense::hover());
     ui.put(Rect::from_center_size(r.center(), vec2(36., 36.)), Spinner::new().size(36.).color(palette::accent()));
+}
+
+/// Lay a block out from its top while its bottom edge stays at `bottom`, as
+/// text over the foot of a picture does. Its height comes from the last frame.
+pub fn rest_on(ui: &mut Ui, id: Id, place: Rect, opacity: f32, add: impl FnOnce(&mut Ui)) {
+    let tall = ui.data(|d| d.get_temp::<f32>(id));
+    let top = place.bottom() - tall.unwrap_or(0.);
+    let mut block = ui.new_child(UiBuilder::new().id_salt(id).max_rect(place.with_min_y(top)));
+    block.set_opacity(if tall.is_some() { opacity } else { 0. });
+    block.spacing_mut().item_spacing.y = 0.;
+    add(&mut block);
+    let used = block.min_rect().height();
+    if tall != Some(used) {
+        ui.data_mut(|d| d.insert_temp(id, used));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// A title's lettering, or its name in large type when it has none.
+pub fn lettering(ui: &mut Ui, art: &mut Art, logo: Option<&str>, name: &str, most: Vec2, size: f32) {
+    let width = ui.available_width();
+    let most = most.min(vec2(width, f32::INFINITY));
+    if !art.missing(ui.ctx(), logo, Kind::Logo) {
+        // Its room is kept while it loads, so nothing below it jumps.
+        let picture = art.get(ui.ctx(), logo, Kind::Logo);
+        let fitted = picture.as_ref().map_or(most, |p| p.size * (most / p.size).min_elem());
+        let (r, hit) = ui.allocate_exact_size(vec2(width, fitted.y), Sense::hover());
+        hit.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
+        art.cover(ui, Rect::from_min_size(r.min, fitted), logo.filter(|_| picture.is_some()), Look::new(Kind::Logo));
+        return;
+    }
+    let words = lines(ui.painter(), name, fonts::display(size), Color32::WHITE, width, 2, 1.04);
+    let (r, hit) = ui.allocate_exact_size(vec2(width, words.size().y), Sense::hover());
+    hit.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
+    ui.painter().galley(r.min, words, Color32::WHITE);
+}
+
+/// Wrapped text as one block of its own height. True when it was cut.
+pub fn paragraph(ui: &mut Ui, text: &str, font: FontId, ink: Color32, rows: usize, spacing: f32) -> bool {
+    let words = lines(ui.painter(), text, font, ink, ui.available_width(), rows, spacing);
+    let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), words.size().y), Sense::hover());
+    hit.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let cut = words.elided;
+    ui.painter().galley(r.min, words, ink);
+    cut
+}
+
+/// A titled row of cards that scrolls sideways, with round arrows at its ends
+/// under the pointer. True when the user asks for all of it.
+pub fn shelf(
+    ui: &mut Ui,
+    title: &str,
+    more: bool,
+    count: usize,
+    height: f32,
+    mut card: impl FnMut(&mut Ui, usize),
+) -> bool {
+    const HEAD: f32 = 54.;
+    // Room for the hover zoom and its shadow.
+    const BLEED: f32 = 14.;
+    let width = ui.available_width();
+    let gutter = palette::gutter(width);
+    let (full, _) = ui.allocate_exact_size(vec2(width, HEAD + height + BLEED * 2.), Sense::hover());
+    if !ui.is_rect_visible(full) {
+        return false;
+    }
+    let id = ui.scope_id().with(("shelf", title));
+    let over = ui.rect_contains_pointer(full);
+    let middle = full.top() + 14. + 20.;
+    let name = lines(ui.painter(), title, fonts::heading(22.), Color32::WHITE, width - gutter * 2. - 100., 1, 0.);
+    let name_width = name.size().x;
+    ui.painter().galley(pos2(full.left() + gutter, middle - name.size().y / 2.), name, Color32::WHITE);
+    let mut all = false;
+    if more {
+        let r = Rect::from_min_size(pos2(full.left() + gutter + name_width + 10., middle - 16.), vec2(86., 32.));
+        let hit = ui.interact(r, id.with("all"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("See all: {title}")));
+        let ink = if over { palette::accent() } else { palette::FAINT };
+        let p = ui.painter();
+        if hit.hovered() || hit.has_focus() {
+            p.rect_filled(r, RADIUS, palette::accent().gamma_multiply(0.1));
+        }
+        p.text(r.left_center() + vec2(12., 0.), Align2::LEFT_CENTER, "See all", fonts::semibold(14.), ink);
+        icons::paint(p, r.right_center() - vec2(16., 0.), 18., icons::CHEVRON_RIGHT, ink);
+        all = hit.clicked();
+    }
+
+    let row = full.with_min_y(full.top() + HEAD);
+    let now = ui.input(|i| i.time);
+    let glide = ui.data(|d| d.get_temp::<(f32, f32, f64)>(id));
+    let mut area = ScrollArea::horizontal()
+        .id_salt(id)
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink(false);
+    if let Some((from, to, since)) = glide {
+        let t = (now - since) as f32 / 0.42;
+        area = area.horizontal_scroll_offset(lerp(from..=to, motion::settle(t)));
+        if t >= 1. {
+            ui.data_mut(|d| d.remove_temp::<(f32, f32, f64)>(id));
+        }
+        ui.ctx().request_repaint();
+    }
+    let out = ui
+        .scope_builder(UiBuilder::new().max_rect(row), |ui| {
+            area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.add_space(BLEED);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(gutter);
+                    for i in 0..count {
+                        if i > 0 {
+                            ui.add_space(12.);
+                        }
+                        ui.push_id(i, |ui| card(ui, i));
+                    }
+                    ui.add_space(gutter);
+                });
+            })
+        })
+        .inner;
+    let (at, view) = (out.state.clamped_offset().x, out.inner_rect.width());
+    let end = (out.content_size.x - view).max(0.);
+    let shown = ui.ctx().animate_bool_with_time(id.with("over"), over, 0.2);
+    for (icon, x, step, wanted) in [
+        (icons::CHEVRON_LEFT, row.left() + 31., -0.85, at > 1.),
+        (icons::CHEVRON_RIGHT, row.right() - 31., 0.85, at < end - 1.),
+    ] {
+        if !wanted || shown == 0. {
+            continue;
+        }
+        let spot = Rect::from_center_size(pos2(x, row.center().y), vec2(46., 46.));
+        let hit = ui.interact(spot, id.with(icon), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let p = ui.painter();
+        let lit = |c: Color32| c.gamma_multiply(shown);
+        p.add(
+            Shadow { offset: [0, 3], blur: 12, spread: 0, color: lit(Color32::from_black_alpha(150)) }
+                .as_shape(spot, 23),
+        );
+        let fill = palette::BACKGROUND.gamma_multiply(if hit.hovered() { 0.95 } else { 0.78 });
+        p.circle(spot.center(), 23., lit(fill), Stroke::new(1., lit(Color32::from_white_alpha(51))));
+        icons::paint(p, spot.center(), 30., icon, lit(Color32::WHITE));
+        if hit.clicked() {
+            let to = (at + step * view).clamp(0., end);
+            ui.data_mut(|d| d.insert_temp(id, (at, to, now)));
+            ui.ctx().request_repaint();
+        }
+    }
+    all
 }

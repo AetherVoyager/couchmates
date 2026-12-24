@@ -84,9 +84,9 @@ fn read(path: &Path, current: &Preferences) -> Result<Preferences, &'static str>
     }
     let mut next = current.clone();
     next.poster_width = match f.poster.as_deref() {
-        Some("small") => 112,
-        Some("medium") => 142,
-        Some("large") => 178,
+        Some("small") => 120,
+        Some("medium") => 150,
+        Some("large") => 190,
         None => current.poster_width,
         _ => return Err(INVALID),
     };
@@ -156,7 +156,7 @@ mod tests {
         assert!(!serde_json::to_string(&next).unwrap().contains("SECRET"));
         assert!(!next.backdrops && !next.resume && !next.autoplay);
         assert!(next.show_bubble && !next.share_activity);
-        assert_eq!((next.poster_width, next.volume, next.scale, next.duck), (178, 0, 120, 25));
+        assert_eq!((next.poster_width, next.volume, next.scale, next.duck), (190, 0, 120, 25));
         assert_eq!((&*next.audio, &*next.subtitles), ("en,ml", "fr,ja"));
         std::fs::write(&path,br#"{"flutter.s.playback.volume":25,"flutter.s.playback.remember_volume":false,"flutter.s.playback.last_volume":95}"#).unwrap();
         let updated = read(&path, &next).unwrap();
