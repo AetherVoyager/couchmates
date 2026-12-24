@@ -9,9 +9,10 @@ use futures_util::StreamExt;
 
 /// An opened title.
 pub struct Lookup {
-    /// With `in_library` set when it can be played: the library has it, or a
-    /// connected add-on streams it.
+    /// With `in_library` set only when the library itself has it.
     pub item: Item,
+    /// For a title that isn't in the library: the add-on that can play it.
+    pub addon: Option<String>,
     /// What the page lists: the library's episodes, or every known episode of
     /// a show that isn't there. A movie has one.
     pub videos: Vec<Video>,
@@ -25,6 +26,16 @@ fn same_title(a: &Item, b: &Item) -> bool {
     let name =
         |i: &Item| i.name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
     a.kind == b.kind && a.year.is_some() && a.year == b.year && !name(a).is_empty() && name(a) == name(b)
+}
+
+/// What a source answers when asked for a video.
+#[derive(Clone, Copy, PartialEq)]
+enum Files {
+    None,
+    /// Only messages such as "Limit reached" or a donation link. The library
+    /// sends those for titles it doesn't have too.
+    Notice,
+    Playable,
 }
 
 /// An episode that has come out, so it can be asked for: numbered, not a
@@ -143,7 +154,7 @@ impl Item {
             let hit = list(&page["metas"])
                 .iter()
                 .filter_map(|m| Item::parse(&self.providers, kind, m))
-                .find(|found| same_title(self, found));
+                .find(|found| found.id == self.id || same_title(self, found));
             if hit.is_some() {
                 return hit;
             }
@@ -151,34 +162,72 @@ impl Item {
         None
     }
 
-    /// Whether `source` has a file for `video`. In the library a notice such
-    /// as "Limit reached" counts as there, and so does an answer that fails,
-    /// so Play can explain what is wrong.
+    /// Whether the library has a file for `video`, an episode of a title it is
+    /// known to have. A notice counts, and so does an answer that fails, so
+    /// Play can explain what is wrong.
     pub(crate) async fn has_file(&self, video: &Video) -> bool {
         match self.providers.sources.iter().find(|s| Self::is_library(s)) {
-            Some(library) => self.streams_from(library, video).await.unwrap_or(true),
+            Some(library) => self.files(library, video).await != Ok(Files::None),
             None => false,
         }
     }
 
-    async fn streams_from(&self, source: &Source, video: &Video) -> Result<bool, String> {
+    async fn files(&self, source: &Source, video: &Video) -> Result<Files, String> {
         if !source.supports("stream", &video.kind, &video.id) {
-            return Ok(false);
+            return Ok(Files::None);
         }
         let url = source.endpoint("stream", &video.kind, &video.id, None);
         let body = get(self.providers.client.clone(), url, true).await?;
-        Ok(!list(&body["streams"]).is_empty())
+        let streams = list(&body["streams"]);
+        // Torrents and web links, which the player can't open, don't count.
+        Ok(if streams.iter().any(|s| parse_stream(s, source.extra_name.as_deref()).is_some()) {
+            Files::Playable
+        } else if streams.is_empty() {
+            Files::None
+        } else {
+            Files::Notice
+        })
     }
 
+    /// The library's details of this title, when it has it. A notice or a
+    /// failure instead of a file doesn't tell, so then its search decides.
     async fn own(&self, library: &Source) -> Result<Option<(Self, Vec<Video>)>, String> {
+        let mut failure = None;
         if let Some((item, videos)) = self.meta(library).await?
             && let Some(first) = videos.first()
-            && item.has_file(first).await
         {
-            return Ok(Some((item, videos)));
+            match item.files(library, first).await {
+                Ok(Files::Playable) => return Ok(Some((item, videos))),
+                Ok(_) => {}
+                Err(e) => failure = Some(e),
+            }
         }
-        let Some(hit) = self.matching(library).await else { return Ok(None) };
+        let Some(hit) = self.matching(library).await else { return failure.map_or(Ok(None), Err) };
         Ok(hit.meta(library).await?.filter(|(_, videos)| !videos.is_empty()))
+    }
+
+    /// Whether the library has this title, as `look_up` would find but with
+    /// fewer questions. None when that can't be told.
+    pub async fn owned(mut self) -> Option<bool> {
+        if !self.providers.ready {
+            self.providers = (*self.providers).clone().load().await.0;
+        }
+        let providers = self.providers.clone();
+        let library = providers.sources.iter().find(|s| Self::is_library(s))?;
+        if self.matching(library).await.is_some() {
+            return Some(true);
+        }
+        // Its search can miss a title it lists under another name.
+        let first = if self.kind == "series" {
+            match self.meta(library).await.ok()? {
+                Some((_, videos)) => videos.into_iter().next(),
+                None => None,
+            }
+        } else {
+            Some(self.movie())
+        };
+        let Some(first) = first else { return Some(false) };
+        Some(self.files(library, &first).await.ok()? == Files::Playable)
     }
 
     /// Fuller details from the catalogs other than the library, by id and
@@ -237,30 +286,32 @@ impl Item {
             item.in_library = true;
             let full = if item.kind == "series" { item.elsewhere(&others, true).await } else { None };
             let missing = full.map(|(_, full)| missing(&videos, &full)).unwrap_or_default();
-            return Ok(Lookup { item, videos, missing });
+            return Ok(Lookup { item, addon: None, videos, missing });
         }
         let (mut item, videos) = asked.elsewhere(&others, false).await.unwrap_or_else(|| {
             let videos = if asked.kind == "series" { Vec::new() } else { vec![asked.movie()] };
             (asked.clone(), videos)
         });
         item.in_library = false;
+        let mut addon = None;
         if let Some(first) = videos.first() {
             let mut checks = JoinSet::new();
             for source in providers.sources.iter().filter(|s| !Self::is_library(s)) {
                 let (item, source, first) = (item.clone(), source.clone(), first.clone());
                 checks.spawn(async move {
-                    let answer = item.streams_from(&source, &first);
-                    matches!(tokio::time::timeout(Duration::from_secs(8), answer).await, Ok(Ok(true)))
+                    let answer = item.files(&source, &first);
+                    let answer = tokio::time::timeout(Duration::from_secs(8), answer).await;
+                    source.extra_name.filter(|_| matches!(answer, Ok(Ok(Files::Playable))))
                 });
             }
             while let Some(found) = checks.join_next().await {
-                if found.unwrap_or(false) {
-                    item.in_library = true;
+                if let Ok(Some(name)) = found {
+                    addon = Some(name);
                     break;
                 }
             }
         }
-        Ok(Lookup { item, videos, missing: Vec::new() })
+        Ok(Lookup { item, addon, videos, missing: Vec::new() })
     }
 }
 
@@ -322,18 +373,31 @@ mod tests {
         assert!(!found.item.in_library);
         assert_eq!((found.item.description.as_str(), found.videos.len()), ("D", 1));
 
-        // A notice counts, so Play can show it.
-        let full = serve(vec![
-            ("/meta/movie/tt1.json", meta.clone()),
-            ("/stream/movie/tt1.json", json!({"streams":[{"name":"Limit reached"}]})),
-        ])
-        .await;
+        // A notice comes for titles the library doesn't have too, so it only
+        // counts when the library lists the title.
+        let notice = ("/stream/movie/tt1.json", json!({"streams":[{"name":"Limit reached"}]}));
+        let limited = serve(vec![("/meta/movie/tt1.json", meta.clone()), notice.clone()]).await;
+        assert!(!item(&limited, &other, "movie", "tt1").resolve().await.unwrap().item.in_library);
+        assert_eq!(item(&limited, &other, "movie", "tt1").owned().await, Some(false));
+        let listed = ("/catalog/movie/all/search=Example.json", json!({"metas":[{"id":"tt1","name":"Other"}]}));
+        let full = serve(vec![("/meta/movie/tt1.json", meta.clone()), notice, listed]).await;
         assert!(item(&full, &other, "movie", "tt1").resolve().await.unwrap().item.in_library);
 
-        // Another add-on that streams it makes it playable.
-        let streams = json!({"streams":[{"url":"https://example.org/v"}]});
-        let other = serve(vec![("/meta/movie/tt1.json", meta), ("/stream/movie/tt1.json", streams)]).await;
-        assert!(item(&empty, &other, "movie", "tt1").resolve().await.unwrap().item.in_library);
+        assert_eq!(item(&full, &other, "movie", "tt1").owned().await, Some(true));
+
+        // An add-on with a stream can play it, but it isn't in the library.
+        // Torrents and web links can't be played.
+        for (stream, addon) in [
+            (json!({"url":"https://example.org/v"}), Some("Other")),
+            (json!({"infoHash":"abc"}), None),
+            (json!({"externalUrl":"https://example.org"}), None),
+        ] {
+            let pages =
+                vec![("/meta/movie/tt1.json", meta.clone()), ("/stream/movie/tt1.json", json!({"streams":[stream]}))];
+            let found = item(&empty, &serve(pages).await, "movie", "tt1").resolve().await.unwrap();
+            assert!(!found.item.in_library);
+            assert_eq!(found.addon.as_deref(), addon);
+        }
     }
 
     #[tokio::test]

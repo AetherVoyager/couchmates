@@ -10,7 +10,9 @@ use couchmates_desktop::{
     friends::Friends,
     history::History,
     hub::Hub,
-    motion, palette,
+    motion,
+    owned::Owned,
+    palette,
     player::Player,
     requests::{self, Requests},
     room::Room,
@@ -154,6 +156,7 @@ struct Desktop {
     community: Community,
     friends: Friends,
     requests: Requests,
+    owned: Owned,
     voice: Voice,
     room: Room,
     party_panel: bool,
@@ -309,6 +312,7 @@ impl Desktop {
     fn refresh(&mut self, ctx: &egui::Context) {
         let Some((hub, _)) = &self.session else { return };
         let hub = hub.clone();
+        self.owned.clear();
         self.browsing = Job::new(ctx, async move {
             let config = hub.config().await?;
             let rows = catalog::home(&config).await?;

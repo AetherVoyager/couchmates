@@ -39,7 +39,8 @@ impl Desktop {
     /// Posters with names, `gutter` in from both sides. Gives back the clicked one.
     fn posters(&mut self, ui: &mut Ui, items: &[Item]) -> Option<Item> {
         let base = f32::from(self.preferences.poster_width);
-        let art = &mut self.art;
+        let (art, owned) = (&mut self.art, &mut self.owned);
+        let mixed = items.iter().any(|i| !i.in_library);
         let mut picked = None;
         cards::grid(ui, base, items.len(), |ui, i, width| {
             let item = &items[i];
@@ -51,7 +52,12 @@ impl Desktop {
                 caption: true,
                 progress: None,
             };
-            if cards::poster(ui, art, card, width, |_, _| ()).clicked() {
+            let mark = |ui: &mut Ui, r| {
+                if mixed && let Some(owned) = owned.get(ui.ctx(), item) {
+                    cards::library_mark(ui, r, owned);
+                }
+            };
+            if cards::poster(ui, art, card, width, mark).clicked() {
                 picked = Some(item.clone());
             }
         });

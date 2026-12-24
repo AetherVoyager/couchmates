@@ -178,7 +178,7 @@ impl Featured {
 }
 
 /// Small facts in a row: the rating in a chip, then plain words.
-fn facts(ui: &mut Ui, item: &Item) {
+fn facts(ui: &mut Ui, item: &Item, owned: Option<bool>) {
     let accent = palette::accent();
     let ink = Color32::WHITE.gamma_multiply(0.92);
     ui.horizontal_wrapped(|ui| {
@@ -202,6 +202,9 @@ fn facts(ui: &mut Ui, item: &Item) {
             let words = ui.painter().layout_no_wrap(text.to_owned(), fonts::semibold(14.), ink);
             let (r, _) = ui.allocate_exact_size(vec2(words.size().x, 26.), Sense::hover());
             ui.painter().galley(pos2(r.left(), r.center().y - words.size().y / 2.), words, ink);
+        }
+        if let Some(owned) = owned {
+            cards::library_fact(ui, owned);
         }
     });
 }
@@ -257,12 +260,19 @@ impl Desktop {
                 }
             });
         }
+        let owned = &mut self.owned;
         let mut row = |ui: &mut Ui, title: &str, items: &[Item], more: bool| {
             let mut open = None;
+            let mixed = items.iter().any(|i| !i.in_library);
             let all = cards::shelf(ui, title, more, items.len(), poster * 1.5, |ui, i| {
                 let item = &items[i];
                 let card = Card { id: &item.id, name: &item.name, url: item.poster.as_deref(), ..Default::default() };
-                if cards::poster(ui, art, card, poster, |_, _| ()).clicked() {
+                let mark = |ui: &mut Ui, r| {
+                    if mixed && let Some(owned) = owned.get(ui.ctx(), item) {
+                        cards::library_mark(ui, r, owned);
+                    }
+                };
+                if cards::poster(ui, art, card, poster, mark).clicked() {
                     open = Some(Act::Open(item.clone()));
                 }
             });
@@ -348,7 +358,7 @@ impl Desktop {
             cards::lettering(ui, art, item.logo.as_deref(), &item.name, most, size);
             if item.rating.is_some() || !item.genres.is_empty() || item.release.is_some() || item.year.is_some() {
                 ui.add_space(16.);
-                facts(ui, &item);
+                facts(ui, &item, board.found.as_ref().map(|f| f.item.in_library));
             }
             if !item.description.is_empty() {
                 ui.add_space(12.);
@@ -360,9 +370,10 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12., 12.);
                 // Until it is known whether it can be played, there is no Play.
-                // When that failed, Play says what is wrong.
+                // When that failed, Play says what is wrong with a title from
+                // the library's own catalogs.
                 let failed = board.asked && !board.lookup.busy() && board.found.is_none();
-                if board.found.as_ref().is_some_and(|f| f.item.in_library) || failed {
+                if board.found.as_ref().is_some_and(|f| f.item.in_library) || failed && board.item.in_library {
                     if buttons::play(ui, icons::PLAY_ARROW, "Play").clicked() {
                         let videos = board.found.as_ref().map(|f| f.videos.clone()).unwrap_or_default();
                         act = Some(Act::Play(item.clone(), videos));

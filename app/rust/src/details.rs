@@ -515,7 +515,9 @@ impl Desktop {
         format.extra_letter_spacing = 2.8;
         let kind = if series { "TV SERIES" } else { "MOVIE" };
         let kind = ui.painter().layout_job(eframe::egui::text::LayoutJob::single_section(kind.into(), format));
+        let mark = Rect::from_min_size(r.min + vec2(48. + kind.size().x, -3.), vec2(160., 22.));
         ui.painter().galley(pos2(r.left() + 34., r.center().y - kind.size().y / 2.), kind, Color32::WHITE);
+        cards::library_fact(&mut ui.new_child(UiBuilder::new().max_rect(mark)), item.in_library);
         ui.add_space(14.);
         cards::lettering(ui, &mut self.art, item.logo.as_deref(), &item.name, vec2(400., 106.), 36.);
         ui.add_space(16.);
@@ -567,6 +569,18 @@ impl Desktop {
             ui.add_space(14.);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12., 12.);
+                // An add-on can play it all the same. The button names it, so
+                // it isn't taken for the library's Play.
+                let video = self.up_next(item, &found.videos).or(found.videos.first());
+                if let (Some(addon), Some(video)) = (&found.addon, video) {
+                    let what = match (video.season, video.episode) {
+                        (Some(s), Some(e)) if series => format!("Play S{s} E{e} from {addon}"),
+                        _ => format!("Play from {addon}"),
+                    };
+                    if buttons::glass(ui, icons::PLAY_ARROW, &what).clicked() {
+                        act = Some(Act::Play(video.clone(), None));
+                    }
+                }
                 act = links(ui, item, info).or(act.take());
             });
         }
@@ -757,7 +771,7 @@ impl Desktop {
                 let place = Rect::from_min_size(pos2(x, r.top() + 24. * (1. - t)), vec2(tile, tall));
                 let mut child = ui.new_child(UiBuilder::new().id_salt(&video.id).max_rect(place));
                 child.multiply_opacity(t);
-                act = self.episode(&mut child, item, video, place).or(act.take());
+                act = self.episode(&mut child, item, video, place, found.addon.is_some()).or(act.take());
             }
         }
         if item.in_library && !found.missing.is_empty() {
@@ -768,10 +782,10 @@ impl Desktop {
         act
     }
 
-    fn episode(&mut self, ui: &mut Ui, item: &Item, video: &Video, place: Rect) -> Option<Act> {
+    fn episode(&mut self, ui: &mut Ui, item: &Item, video: &Video, place: Rect, addon: bool) -> Option<Act> {
         let mut act = None;
         let still = Rect::from_min_size(place.min, vec2(place.width(), place.width() * 9. / 16.));
-        let playable = item.in_library;
+        let playable = item.in_library || addon;
         let id = ui.scope_id();
         let sense = if playable { Sense::click() } else { Sense::hover() };
         let hit = ui.interact(place, id.with("play"), sense);
@@ -839,7 +853,7 @@ impl Desktop {
             y += 5. + text.size().y;
             p.galley(pos2(place.left(), y - text.size().y), text, Color32::WHITE);
         }
-        if !playable {
+        if !item.in_library {
             let row = Rect::from_min_size(pos2(place.left(), y + 8.), vec2(place.width(), 32.));
             let hub = &self.session.as_ref().unwrap().0;
             ui.scope_builder(UiBuilder::new().max_rect(row), |ui| self.requests.episode_button(ui, hub, item, video));

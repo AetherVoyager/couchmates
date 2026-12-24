@@ -190,6 +190,33 @@ pub fn poster(ui: &mut Ui, art: &mut Art, card: Card, width: f32, extra: impl Fn
     }
 }
 
+/// What the "in the library or not" chip says: words, icon and colour.
+fn library_chip(owned: bool) -> (&'static str, char, Color32) {
+    if owned {
+        ("In library", icons::CHECK_CIRCLE, palette::accent())
+    } else {
+        ("Not in library", icons::ADD, palette::MUTED)
+    }
+}
+
+/// Says in a row of facts whether the library has the title.
+pub fn library_fact(ui: &mut Ui, owned: bool) {
+    let (words, icon, color) = library_chip(owned);
+    let (r, hit) = ui.allocate_exact_size(vec2(chip_width(ui.painter(), words), 22.), Sense::hover());
+    hit.widget_info(|| WidgetInfo::labeled(Role::Label, true, words));
+    chip(ui.painter(), r.min, words, icon, color);
+}
+
+/// Marks a poster on a shelf that mixes titles the library has with others.
+/// The others are darker.
+pub fn library_mark(ui: &Ui, picture: Rect, owned: bool) {
+    let (words, icon, color) = library_chip(owned);
+    if !owned {
+        ui.painter().rect_filled(picture, RADIUS, Color32::from_black_alpha(120));
+    }
+    chip(ui.painter(), picture.min + vec2(8., 8.), words, icon, color);
+}
+
 /// The height `landscape` takes at a width.
 pub fn landscape_height(width: f32) -> f32 {
     width * 9. / 16. + 26.
