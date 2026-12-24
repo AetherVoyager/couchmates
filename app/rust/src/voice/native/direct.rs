@@ -1,6 +1,6 @@
 //! Direct voice uses the same WebRTC device module as LiveKit. Hub calls run
 //! outside the device loop so a blocked heartbeat cannot delay a mute.
-use super::{Command, Hub, MIC_ERROR, Member, PlatformAudio, State};
+use super::{Choices, Command, Hub, InUse, MIC_ERROR, Member, PlatformAudio, State};
 use crate::{
     hub::Live,
     voice::protocol::{Signal, decode},
@@ -14,11 +14,12 @@ use livekit::{
     rtc_engine::lk_runtime::LkRuntime,
     webrtc::{
         audio_stream::native::NativeAudioStream, peer_connection_factory::native::PeerConnectionFactoryExt, prelude::*,
+        stats::RtcStats,
     },
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU16, Ordering::Relaxed},
@@ -129,7 +130,9 @@ impl Mesh {
             peer.remote_set = true;
             peer.pc.create_answer(Default::default()).await.ok()?
         } else {
-            peer.pc.create_offer(Default::default()).await.ok()?
+            // Without this the offer only sends, and the other side stays unheard.
+            let options = OfferOptions { offer_to_receive_audio: Some(true), ..Default::default() };
+            peer.pc.create_offer(options).await.ok()?
         };
         let kind = if peer.remote_set { "answer" } else { "offer" };
         let data = json!({"id":id,"type":kind,"sdp":local.to_string()});
@@ -180,7 +183,21 @@ impl Mesh {
         Some(())
     }
 
-    fn update(&mut self, state: &mut State, silenced: &HashSet<String>) {
+    /// How loud the microphone is, from whichever peer it is sent to. Its own
+    /// track can't be read here.
+    async fn level(&self) -> f32 {
+        let Some(peer) = self.peers.values().find(|p| p.pc.connection_state() == PeerConnectionState::Connected) else {
+            return 0.;
+        };
+        let stats = peer.pc.get_stats().await.unwrap_or_default();
+        let level = stats.iter().find_map(|s| match s {
+            RtcStats::MediaSource(source) => Some(source.audio.audio_level as f32),
+            _ => None,
+        });
+        level.unwrap_or_default().clamp(0., 1.)
+    }
+
+    fn update(&mut self, state: &mut State, choices: &Choices) {
         state.members.clear();
         for (id, p) in &mut self.peers {
             if p.channel.state() == DataChannelState::Open
@@ -189,18 +206,15 @@ impl Mesh {
             {
                 p.announced = Some(state.mic);
             }
-            let silent = silenced.contains(id);
             for rx in p.pc.receivers() {
                 if let Some(MediaStreamTrack::Audio(track)) = rx.track() {
-                    if track.enabled() == silent {
-                        track.set_enabled(!silent);
-                    }
+                    track.set_volume(choices.gain(id));
                     p.meter.get_or_insert_with(|| Meter::new(track));
                 }
             }
             let audible = p.pc.connection_state() == PeerConnectionState::Connected && !p.muted.load(Relaxed);
             let speaking = p.meter.as_ref().is_some_and(|m| m.read() > 0.02) && audible;
-            state.members.push(Member { id: id.clone(), name: p.name.clone(), speaking, audible, silenced: silent });
+            state.members.push(Member { id: id.clone(), name: p.name.clone(), speaking, audible });
         }
         state.members.sort_by(|a, b| a.id.cmp(&b.id));
     }
@@ -231,6 +245,7 @@ pub(super) async fn run(
     code: String,
     grant: VoiceTokenResponse,
     audio: PlatformAudio,
+    mut choices: Choices,
     tx: &watch::Sender<State>,
     mut rx: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), String> {
@@ -240,7 +255,6 @@ pub(super) async fn run(
     factory.set_adm_recording_enabled(false);
     let mic = factory.create_device_audio_track("microphone");
     mic.set_enabled(false);
-    let meter = Meter::new(mic.clone());
     let mut config = RtcConfiguration::default();
     config.ice_servers = grant
         .ice_servers
@@ -263,7 +277,10 @@ pub(super) async fn run(
     let mut initial = Some((peers, signals));
     let mut state = State::default();
     state.devices(&audio);
-    let mut silenced = HashSet::new();
+    let mut devices = InUse::default();
+    let _ = devices.follow(&audio, &state, &choices, true);
+    // Join with the mic open, once, when that is what the user wants.
+    let mut greet = !choices.join_muted && !choices.push_to_talk;
     // Losing signaling can leave peer connections carrying audio. Stop both
     // transmission and capture until the user explicitly unmutes again.
     let mute = |mesh: &Mesh, state: &mut State| {
@@ -273,6 +290,18 @@ pub(super) async fn run(
         let _ = audio.stop_recording();
         factory.set_adm_recording_enabled(false);
     };
+    let unmute = |mesh: &Mesh, state: &mut State| {
+        mesh.mic.set_enabled(false);
+        factory.set_adm_recording_enabled(true);
+        state.mic = audio.start_recording().is_ok();
+        if state.mic {
+            state.warning = None;
+            mesh.mic.set_enabled(true);
+        } else {
+            mute(mesh, state);
+            state.warning = Some(MIC_ERROR.into());
+        }
+    };
     let mut tick = interval(Duration::from_millis(150));
     let result = loop {
         tokio::select! {
@@ -280,33 +309,40 @@ pub(super) async fn run(
             _=tx.closed()=>break Ok(()),
             cmd=rx.recv()=>{
                 let Some(cmd)=cmd else{break Ok(())};
-                state.warning=None;
                 match cmd {
-                    Command::Mic(enabled)=>{
-                        let on=enabled && state.connected;
-                        mesh.mic.set_enabled(false);
-                        factory.set_adm_recording_enabled(on);
-                        state.mic=on && audio.start_recording().is_ok();
-                        if on && !state.mic{state.warning=Some(MIC_ERROR.into());}
-                        if !state.mic {mute(&mesh,&mut state);}
-                        mesh.mic.set_enabled(state.mic);
+                    Command::Mic(true)|Command::Talk(true)=>{if state.connected {unmute(&mesh,&mut state);}}
+                    Command::Mic(false)=>{
+                        greet=false;
+                        state.warning=None;
+                        mute(&mesh,&mut state);
                     }
-                    Command::Refresh=>state.devices(&audio),
-                    Command::Silence(id,true)=>{silenced.insert(id);}
-                    Command::Silence(id,false)=>{silenced.remove(&id);}
-                    Command::Input(id)=>{
-                        if audio.switch_recording_device(&livekit::RecordingDeviceId::from_unchecked_guid(&id)).is_ok(){state.input=Some(id);}
-                        else{state.warning=Some(MIC_ERROR.into());mute(&mesh,&mut state);}
+                    Command::Talk(false)=>{
+                        // Not once the connection was lost: that closed the microphone.
+                        if state.mic {
+                            mesh.mic.set_enabled(false);
+                            state.mic=false;
+                            // WebRTC closes the device with the track. See native.rs.
+                            let _=audio.start_recording();
+                        }
                     }
-                    Command::Output(id)=>{
-                        if audio.switch_playout_device(&livekit::PlayoutDeviceId::from_unchecked_guid(&id)).is_ok(){state.output=Some(id);}
-                        else{state.warning=Some("Couldn’t change speakers.".into());}
+                    Command::Refresh=>{
+                        state.devices(&audio);
+                        state.warning=devices.follow(&audio,&state,&choices,false).err().map(str::to_owned);
+                    }
+                    Command::Choose(new)=>{
+                        if new.push_to_talk!=choices.push_to_talk {mute(&mesh,&mut state);}
+                        greet&=!new.push_to_talk && !new.join_muted;
+                        choices = *new;
+                        if let Err(error)=devices.follow(&audio,&state,&choices,false){
+                            mute(&mesh,&mut state);
+                            state.warning=Some(error.into());
+                        }
                     }
                 }
             }
             _=tick.tick()=>{
-                state.level=meter.read();
-                mesh.update(&mut state,&silenced);
+                state.level=if state.mic {mesh.level().await} else {0.};
+                mesh.update(&mut state,&choices);
                 tx.send_replace(state.clone());
             }
             event=live.recv()=>match event{
@@ -335,6 +371,7 @@ pub(super) async fn run(
                 let Some(Ok(list))=update else{break Err("Couldn’t refresh direct voice. Join again.".into())};
                 if list.identity!=me{break Err("Voice identity changed.".into());}
                 state.connected = !state.reconnecting;
+                if state.connected && std::mem::take(&mut greet) {unmute(&mesh,&mut state);}
                 mesh.peers.retain(|id,_|list.peers.iter().any(|p|p.identity==*id));
                 for p in list.peers{
                     if p.identity==me || mesh.peers.get(&p.identity).is_some_and(|peer|peer.pc.connection_state()==PeerConnectionState::Connected||peer.started.elapsed()<Duration::from_secs(12)){continue;}

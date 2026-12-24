@@ -146,12 +146,25 @@ pub fn pick<T: PartialEq + Clone>(
     value: &mut T,
     choices: &[(T, &str)],
 ) {
+    pick_with(ui, icon, (title, note), value, choices, 0., |_| ());
+}
+
+/// `pick` with a control `room` wide at the row's end.
+pub fn pick_with<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    icon: impl Into<Option<char>>,
+    (title, note): (&str, &str),
+    value: &mut T,
+    choices: &[(T, &str)],
+    room: f32,
+    control: impl FnOnce(&mut Ui),
+) {
     let ctx = ui.ctx().clone();
     let id = ui.scope_id().with(("pick", title));
     let current = choices.iter().position(|c| c.0 == *value);
     let label = current.map_or("Custom", |i| choices[i].1);
     let text = if note.is_empty() { label.to_owned() } else { format!("{label} · {note}") };
-    if Tile::new(title).icon(icon).note(&text).click().show(ui).clicked() {
+    if Tile::new(title).icon(icon).note(&text).click().with(ui, room, control).0.clicked() {
         open(&ctx, id, true);
     }
     if !opened(&ctx, id) {

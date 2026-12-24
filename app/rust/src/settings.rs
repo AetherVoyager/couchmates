@@ -10,7 +10,7 @@ pub const PAGES: [(&str, &str, char); 7] = [
     ("Appearance", "Theme, accent color, poster size", icons::PALETTE),
     ("Video playback", "Languages, subtitles, resume, next episode", icons::MOVIE),
     ("Player controls", "Skip steps, auto-hide, keyboard", icons::GAMEPAD),
-    ("Voice chat", "Lowering the movie, Bluetooth headsets", icons::HEADSET_MIC),
+    ("Voice chat", "Microphone, volume, push-to-talk", icons::HEADSET_MIC),
     ("Friends", "The who's-watching bubble, sharing what you watch", icons::LIVE_TV),
     ("Trackers", "Trakt, Simkl", icons::TRACK_CHANGES),
     ("Updates", "Version, automatic updates", icons::SYSTEM_UPDATE_ALT),
@@ -101,6 +101,11 @@ impl Desktop {
         #[cfg(any(all(windows, target_arch = "x86_64"), test))]
         if page == "Updates" {
             changed = self.updates.settings(ui, &mut self.preferences.auto_update);
+        }
+        if page == "Voice chat" {
+            let before = self.preferences.voice.clone();
+            self.voice.microphone(ui, &mut self.preferences.voice);
+            changed = self.preferences.voice != before;
         }
         changed |= self.preferences.show(ui, page);
         if changed {

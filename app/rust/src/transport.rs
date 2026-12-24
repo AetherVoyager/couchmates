@@ -6,6 +6,7 @@ use crate::{
     icons, motion, palette,
     player::{Entry, Player},
     preferences::Preferences,
+    voice,
 };
 use couchmates_core::api::SubtitleSearchRequest;
 use eframe::egui::{
@@ -49,6 +50,9 @@ pub struct Overlay {
     /// The watch party's size and code, while in one. Set by the caller.
     pub party: Option<String>,
     open_party: bool,
+    /// The mic button, while in a watch party with voice chat. Set by the caller.
+    pub mic: Option<voice::Button>,
+    mic_press: voice::Press,
 }
 
 impl Overlay {
@@ -69,6 +73,11 @@ impl Overlay {
     /// True once after the viewer asked for the watch party.
     pub fn take_party(&mut self) -> bool {
         std::mem::take(&mut self.open_party)
+    }
+
+    /// What the viewer does with the mic button.
+    pub fn mic_press(&self) -> voice::Press {
+        self.mic_press
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -492,6 +501,11 @@ fn heading(ui: &mut Ui, state: &mut Overlay, area: Rect, (name, detail): (&str, 
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     let mut right = pane.new_child(UiBuilder::new().id_salt("party").max_rect(row).layout(layout));
     state.open_party |= tool(&mut right, state, icons::GROUP_ADD, "Watch together");
+    if let Some(mic) = state.mic.clone() {
+        let (hit, press) = mic.show(&mut right);
+        state.focused |= hit.has_focus();
+        state.mic_press = press;
+    }
     if let Some(party) = state.party.clone().filter(|_| !narrow) {
         let words = right.painter().layout_no_wrap(party, fonts::body(14.), WHITE);
         right.add_space(4.);
@@ -571,6 +585,7 @@ pub fn show(
         || state.menu.is_some()
         || state.preview.is_some()
         || p.paused()
+        || state.mic_press.held
         || state.focused;
     state.controls = visible;
     ui.ctx().request_repaint_after(Duration::from_millis(if p.paused() { 100 } else { 12 }));
@@ -592,6 +607,7 @@ pub fn show(
     // The controls slide in from the edges, and out again.
     let t = motion::settle(ui.ctx().animate_bool_with_time(egui::Id::unique("player-controls"), visible, 0.18));
     let narrow = area.width() < 760.;
+    state.mic_press = voice::Press::default();
     if t > 0. {
         state.focused = false;
         stop |= heading(ui, state, area, (name, detail), t);

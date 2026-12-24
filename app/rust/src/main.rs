@@ -611,6 +611,7 @@ impl Desktop {
             .map(|pair| pair[1].clone());
         p.overlay.next = next.is_some();
         p.overlay.party = self.room.badge();
+        p.overlay.mic = self.voice.button();
         let detail =
             if p.item.kind == "series" { episode_label(&p.video) } else { p.item.year.clone().unwrap_or_default() };
         let stop = transport::show(
@@ -623,6 +624,9 @@ impl Desktop {
             request,
         );
         self.party_panel |= p.overlay.take_party();
+        if let Some(button) = &p.overlay.mic {
+            self.voice.press(ui.ctx(), button, p.overlay.mic_press());
+        }
         let manual_next = p.overlay.take_next();
         #[cfg(windows)]
         let manual_next = manual_next || key == Some(media_keys::Action::Next);
@@ -834,6 +838,7 @@ impl Desktop {
         if let Some(error) = self.error.take() {
             toasts::error(ui.ctx(), error);
         }
+        self.voice.tick(ui.ctx(), &self.preferences.voice);
         self.friends.keys(ui.ctx());
         self.social(ui.ctx());
         self.bubble(ui.ctx());
@@ -1005,14 +1010,18 @@ impl Desktop {
             return;
         }
         let config = &self.session.as_ref().unwrap().1;
+        let mut changed = false;
         let closed = couchmates_desktop::sheet::show(ctx, "party", 568., |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 self.room.panel(ui, config);
-                self.voice.ui(ui);
+                changed = self.voice.ui(ui, &mut self.preferences.voice);
             });
         });
         self.party_panel = !closed;
+        if changed {
+            self.persist();
+        }
     }
 }
 

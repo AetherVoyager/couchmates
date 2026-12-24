@@ -3,9 +3,9 @@
 //! never show parser errors or copy the raw file, and leave its .tmp file alone.
 use super::{Preferences, Subtitles};
 use crate::{buttons, form::Tile, palette};
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Key, Ui};
 use serde::Deserialize;
-use std::{env, fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, env, fs::File, io::Read, path::Path};
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MISSING: &str = "The older Couchmates app has no settings on this PC.";
@@ -38,6 +38,18 @@ struct Flutter {
     scale: Option<u16>,
     #[serde(rename = "flutter.s.voice.duck")]
     duck: Option<u8>,
+    #[serde(rename = "flutter.s.voice.mic")]
+    microphone: Option<String>,
+    #[serde(rename = "flutter.s.voice.volume")]
+    voices: Option<u16>,
+    #[serde(rename = "flutter.s.voice.join_muted")]
+    join_muted: Option<bool>,
+    #[serde(rename = "flutter.s.voice.push_to_talk")]
+    push_to_talk: Option<bool>,
+    #[serde(rename = "flutter.s.voice.push_to_talk_key")]
+    talk_key: Option<u64>,
+    #[serde(rename = "flutter.s.voice.people")]
+    people: Option<String>,
     #[serde(rename = "flutter.s.social.show_bubble")]
     show_bubble: Option<bool>,
     #[serde(rename = "flutter.s.social.bubble_in_player")]
@@ -78,6 +90,16 @@ fn languages(value: &str) -> Result<String, &'static str> {
     Ok(codes.join(",").to_ascii_lowercase())
 }
 
+/// Flutter's id of a key: its character, or a number of its own for F1 to F24.
+fn talk_key(id: u64) -> Option<Key> {
+    const F1: u64 = 0x1_0000_0801;
+    match id {
+        0x21..0x7F => Key::from_name(&char::from(id as u8).to_ascii_uppercase().to_string()),
+        F1..=0x1_0000_0818 => Key::from_name(&format!("F{}", id - F1 + 1)),
+        _ => None,
+    }
+}
+
 fn read(path: &Path, current: &Preferences) -> Result<Preferences, &'static str> {
     let file = File::open(path).map_err(|_| MISSING)?;
     let meta = file.metadata().map_err(|_| MISSING)?;
@@ -112,6 +134,19 @@ fn read(path: &Path, current: &Preferences) -> Result<Preferences, &'static str>
     next.autoplay = f.autoplay.unwrap_or(current.autoplay);
     next.resume = f.resume.unwrap_or(current.resume);
     next.duck = f.duck.unwrap_or(current.duck);
+    let voice = &mut next.voice;
+    voice.microphone = f.microphone.unwrap_or_else(|| voice.microphone.clone());
+    voice.volume = f.voices.unwrap_or(voice.volume);
+    voice.join_muted = f.join_muted.unwrap_or(voice.join_muted);
+    voice.push_to_talk = f.push_to_talk.unwrap_or(voice.push_to_talk);
+    if let Some(key) = f.talk_key.and_then(talk_key) {
+        voice.key = key.name().into();
+    }
+    let people = f.people.and_then(|json| serde_json::from_str::<BTreeMap<String, f64>>(&json).ok());
+    for (person, volume) in people.unwrap_or_default() {
+        voice.set_volume_of(&person, (volume * 100.).round() as u16);
+    }
+    voice.normalize();
     next.show_bubble = f.show_bubble.unwrap_or(current.show_bubble);
     next.bubble_in_player = f.bubble_in_player.unwrap_or(current.bubble_in_player);
     next.share_activity = f.share_activity.unwrap_or(current.share_activity);
@@ -175,6 +210,8 @@ mod tests {
           "flutter.s.playback.audio_languages":"EN, ml","flutter.s.playback.subtitle_languages":"FR ja",
           "flutter.s.voice.duck":25,"flutter.token":"SECRET","flutter.s.progress":"SECRET",
           "flutter.s.playback.subtitle_size":120,"flutter.s.voice.join_muted":false,
+          "flutter.s.voice.volume":150,"flutter.s.voice.push_to_talk":true,"flutter.s.voice.push_to_talk_key":118,
+          "flutter.s.voice.mic":"{0.0.1}","flutter.s.voice.people":"{\"u7\":1.4,\"u8\":0}",
           "flutter.s.social.share_activity":false,
           "flutter.s.appearance.accent":4293200148,"flutter.s.playback.subtitle_mode":"always"}"#;
         let current = Preferences { backdrops: false, ..Default::default() };
@@ -187,6 +224,10 @@ mod tests {
         assert!(next.show_bubble && !next.share_activity);
         assert_eq!((next.accent, next.show_subtitles, next.skip_forward), (0xE50914, Subtitles::Always, 30));
         assert_eq!((next.poster_width, next.volume, next.scale, next.duck), (190, 0, 120, 25));
+        let voice = &next.voice;
+        assert_eq!((voice.volume, &*voice.key, &*voice.microphone), (150, "V", "{0.0.1}"));
+        assert!(voice.push_to_talk && !voice.join_muted);
+        assert_eq!((voice.volume_of("u7:d1"), voice.volume_of("u8"), voice.volume_of("u9")), (140, 0, 100));
         assert_eq!((&*next.audio, &*next.subtitles), ("en,ml", "fr,ja"));
         std::fs::write(&path,br#"{"flutter.s.playback.volume":25,"flutter.s.playback.remember_volume":false,"flutter.s.playback.last_volume":95}"#).unwrap();
         let updated = read(&path, &next).unwrap();

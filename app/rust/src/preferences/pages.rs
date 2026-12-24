@@ -1,7 +1,10 @@
 //! The settings pages, after the Flutter app's section_screens.dart and
 //! voice_section.dart.
 use super::{Preferences, Subtitles};
-use crate::{cards, fonts, form, icons, palette};
+use crate::{
+    cards, fonts, form, icons, palette,
+    voice::{choices::VOLUMES as LOUDNESS, talk_key},
+};
 use eframe::egui::{
     Align2, Color32, CursorIcon, Frame, Margin, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
@@ -139,7 +142,10 @@ impl Preferences {
         }
     }
 
+    /// Below the microphone, which `Voice::microphone` draws.
     fn voice(&mut self, ui: &mut Ui) {
+        let name = ("Everyone's voice volume", "Each person can also be set in the watch party");
+        form::pick(ui, icons::RECORD_VOICE_OVER, name, &mut self.voice.volume, &LOUDNESS);
         let steps = [
             (0, "Never"),
             (25, "A little (25%)"),
@@ -149,6 +155,21 @@ impl Preferences {
         ];
         let name = ("Lower the movie while people talk", "");
         form::pick(ui, icons::VOLUME_DOWN, name, &mut self.duck, &steps);
+        form::switch(
+            ui,
+            "Join voice chat muted",
+            "Your microphone stays closed until you unmute",
+            &mut self.voice.join_muted,
+        );
+        form::switch(
+            ui,
+            "Push-to-talk",
+            "Talk only while holding a key or the mic button, so the movie from your speakers doesn't reach the others",
+            &mut self.voice.push_to_talk,
+        );
+        if self.voice.push_to_talk {
+            talk_key(ui, &mut self.voice);
+        }
         ui.add_space(16.);
         let around = Margin::symmetric(16, 0);
         Frame::NONE.outer_margin(around).inner_margin(16).fill(palette::CARD).corner_radius(palette::RADIUS).show(
@@ -164,8 +185,9 @@ impl Preferences {
                 let text = "Most Bluetooth headsets can't play stereo and use their microphone at the same time. When \
                             an app opens the headset's mic, Windows switches it to 'hands-free' mode, and everything, \
                             the movie included, sounds like a phone call until the mic closes.\n\nFor the best movie \
-                            sound, keep the headset for listening and talk through another microphone, such as the \
-                            laptop's or a webcam's. Newer LE Audio headsets on Windows 11 don't have this problem.";
+                            sound, keep the headset for listening and pick another microphone above (the laptop's or \
+                            a webcam's). Or stay muted when not talking: Couchmates doesn't open the mic while you're \
+                            muted. With push-to-talk it stays open, but silent, after you first talk. Newer LE Audio headsets on Windows 11 don't have this problem.";
                 cards::paragraph(ui, text, fonts::body(14.), Color32::WHITE, 0, 1.43);
             },
         );

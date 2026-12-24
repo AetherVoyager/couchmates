@@ -1,5 +1,5 @@
 //! Account-scoped defaults. Never save media or Hub credentials with these.
-use crate::palette;
+use crate::{palette, voice::choices::Choices};
 use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 mod flutter;
@@ -30,6 +30,7 @@ pub struct Preferences {
     pub subtitles: String,
     pub scale: u16,
     pub duck: u8,
+    pub voice: Choices,
     pub poster_width: u16,
     pub backdrops: bool,
     pub show_bubble: bool,
@@ -66,6 +67,7 @@ impl Default for Preferences {
             subtitles: String::new(),
             scale: 100,
             duck: 40,
+            voice: Choices::default(),
             poster_width: 150,
             backdrops: true,
             show_bubble: true,
@@ -87,6 +89,7 @@ impl Preferences {
     pub fn normalize(&mut self) {
         self.volume = self.volume.min(100);
         self.duck = self.duck.min(100);
+        self.voice.normalize();
         self.scale = self.scale.clamp(50, 250);
         self.skip_back = self.skip_back.clamp(5, 90);
         self.skip_forward = self.skip_forward.clamp(5, 90);

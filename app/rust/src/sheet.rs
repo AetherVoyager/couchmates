@@ -29,7 +29,10 @@ pub fn show(ctx: &Context, name: &str, width: f32, add: impl FnOnce(&mut Ui)) ->
         let (top, _) = ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
         let grip = Rect::from_center_size(top.center(), vec2(32., 4.));
         ui.painter().rect_filled(grip, 2, palette::MUTED.gamma_multiply(0.4));
-        ScrollArea::vertical().max_height(screen.height() * 0.7).show(ui, |ui| {
+        // Left to itself, a sheet only gets the room it had in the last frame,
+        // so it could never grow, such as when a room starts.
+        let most = screen.height() * 0.7;
+        ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| {
             ui.set_width(width);
             add(ui);
             ui.add_space(20.);

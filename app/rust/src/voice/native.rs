@@ -1,180 +1,85 @@
+//! The worker behind a voice session, over LiveKit or straight to each peer.
 mod direct;
-use super::{Handle, Hub, check_grant, egui};
-use crate::{buttons, cards, fonts, form, icons, palette};
+use super::{Choices, Command, Devices, Hub, Member, State, check_grant};
 use couchmates_core::api::VoiceTokenRequest;
-use eframe::egui::{Align, Color32, Layout, RichText, Sense, vec2};
-use livekit::prelude::*;
-use std::{collections::HashSet, time::Duration};
+use livekit::{
+    prelude::*, rtc_engine::lk_runtime::LkRuntime, webrtc::peer_connection_factory::native::PeerConnectionFactoryExt,
+};
 use tokio::sync::{Mutex, mpsc, watch};
 
 // PlatformAudio shares a process-wide device module. The previous room must
 // stop recording before another session is allowed to acquire its devices.
 static DEVICE: Mutex<()> = Mutex::const_new(());
 
-#[derive(Default, Clone)]
-struct State {
-    connected: bool,
-    reconnecting: bool,
-    mic: bool,
-    level: f32,
-    warning: Option<String>,
-    inputs: Vec<(String, String)>,
-    outputs: Vec<(String, String)>,
+/// The system's default device, in vendor/webrtc-sys.
+const SYSTEM_DEFAULT: u16 = u16::MAX;
+
+/// Look for microphones outside a call. This opens none of them.
+pub(super) async fn microphones() -> Devices {
+    let _lock = DEVICE.lock().await;
+    let mut state = State::default();
+    if let Ok(audio) = PlatformAudio::new() {
+        state.devices(&audio);
+    }
+    state.inputs
+}
+
+/// The chosen devices in use. None is the system's default.
+#[derive(Default)]
+struct InUse {
     input: Option<String>,
     output: Option<String>,
-    members: Vec<Member>,
 }
 
-#[derive(Clone)]
-struct Member {
-    id: String,
-    name: String,
-    speaking: bool,
-    audible: bool,
-    silenced: bool,
-}
-
-enum Command {
-    Mic(bool),
-    Silence(String, bool),
-    Refresh,
-    Input(String),
-    Output(String),
-}
-
-pub(super) struct Session {
-    commands: mpsc::UnboundedSender<Command>,
-    state: watch::Receiver<State>,
-}
-
-impl Session {
-    pub(super) fn start(runtime: &Handle, hub: Hub, code: String) -> Self {
-        let (tx, state) = watch::channel(State::default());
-        let (commands, rx) = mpsc::unbounded_channel();
-        runtime.spawn(async move {
-            if let Err(error) = run(hub, code, &tx, rx).await {
-                tx.send_replace(State { warning: Some(error), ..Default::default() });
-            }
-        });
-        Self { commands, state }
-    }
-
-    pub(super) fn others_speaking(&self) -> bool {
-        let s = self.state.borrow();
-        s.connected && s.members.iter().any(|m| m.speaking && !m.silenced)
-    }
-
-    /// The microphone, who is in voice and the sound devices. True to leave.
-    pub(super) fn ui(&mut self, ui: &mut egui::Ui) -> bool {
-        let s = self.state.borrow().clone();
-        let closed = self.commands.is_closed();
-        if !closed {
-            ui.ctx().request_repaint_after(Duration::from_millis(150));
-        }
-        let ready = (s.connected || s.mic) && !closed;
-        let status = match (closed, s.reconnecting, s.connected, s.mic) {
-            (true, ..) => "Voice chat didn't connect.",
-            (_, true, ..) => "Reconnecting voice chat…",
-            (_, _, false, _) => "Joining voice chat…",
-            (_, _, _, true) => "You can be heard.",
-            _ => "Muted. Click the mic to talk.",
-        };
-        let leave = ui
-            .horizontal(|ui| {
-                let name = if s.mic { "Mute" } else { "Unmute" };
-                let icon = if s.mic { icons::MIC } else { icons::MIC_OFF };
-                if buttons::round(ui, icon, name, s.mic).clicked() && ready {
-                    let _ = self.commands.send(Command::Mic(!s.mic));
+impl InUse {
+    /// Use the chosen devices, or the system's while they are unplugged. The
+    /// device module remembers the last session's, so set them at the `start`.
+    fn follow(
+        &mut self,
+        audio: &PlatformAudio,
+        state: &State,
+        choices: &Choices,
+        start: bool,
+    ) -> Result<(), &'static str> {
+        let runtime = LkRuntime::instance();
+        let factory = runtime.pc_factory();
+        let known = |id: &String, list: &Devices| list.iter().any(|d| d.0 == *id).then(|| id.clone());
+        let mut result = Ok(());
+        let input = known(&choices.microphone, &state.inputs);
+        if start || input != self.input {
+            let done = match &input {
+                Some(id) => audio.switch_recording_device(&RecordingDeviceId::from_unchecked_guid(id)).is_ok(),
+                None => {
+                    let open = factory.recording_is_initialized();
+                    (!open || factory.stop_recording())
+                        && factory.set_recording_device(SYSTEM_DEFAULT)
+                        && (!open || factory.init_recording() && factory.start_recording())
                 }
-                ui.add_space(8.);
-                ui.label(RichText::new(status).font(fonts::body(14.)));
-                let away = if closed { "Close" } else { "Leave voice" };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    buttons::text(ui, None, away, palette::accent()).clicked()
-                })
-                .inner
-            })
-            .inner;
-        if let Some(error) = &s.warning {
-            ui.add_space(4.);
-            cards::paragraph(ui, error, fonts::body(14.), palette::ERROR, 0, 1.43);
-        }
-        if s.connected && !closed {
-            self.check(ui, &s);
-        }
-        leave
-    }
-
-    /// Proof that voice works: your level, and who can be heard.
-    fn check(&self, ui: &mut egui::Ui, s: &State) {
-        ui.add_space(12.);
-        ui.label(RichText::new("Voice check").font(fonts::semibold(14.)));
-        ui.add_space(8.);
-        ui.horizontal(|ui| {
-            icon(ui, if s.mic { icons::MIC } else { icons::MIC_OFF }, Color32::WHITE);
-            ui.label("Your mic");
-            ui.add_space(4.);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.), Sense::hover());
-            ui.painter().rect_filled(r, 4, palette::TOOLTIP);
-            let level = if s.mic { s.level } else { 0. };
-            ui.painter().rect_filled(r.with_max_x(r.left() + r.width() * level), 4, SPEAKING);
-        });
-        ui.add_space(4.);
-        let hint = if s.mic { "Talk: the bar should move." } else { "Unmute to test your mic." };
-        ui.label(RichText::new(hint).font(fonts::body(12.)).color(palette::MUTED));
-        ui.add_space(8.);
-        if s.members.is_empty() {
-            ui.label(RichText::new("Nobody else is in voice yet.").font(fonts::body(12.)));
-        }
-        for m in &s.members {
-            let (mark, ink, note) = match () {
-                _ if m.silenced => (icons::VOLUME_OFF, palette::MUTED, "silenced by you"),
-                _ if m.speaking => (icons::GRAPHIC_EQ, SPEAKING, "speaking"),
-                _ if m.audible => (icons::MIC, Color32::WHITE, "audio reaching you"),
-                _ => (icons::MIC_OFF, Color32::WHITE, "muted"),
             };
-            ui.push_id(&m.id, |ui| {
-                ui.horizontal(|ui| {
-                    icon(ui, mark, ink);
-                    ui.label(&m.name);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let act = if m.silenced { "Hear again" } else { "Silence" };
-                        if buttons::text(ui, None, act, palette::accent()).clicked() {
-                            let _ = self.commands.send(Command::Silence(m.id.clone(), !m.silenced));
-                        }
-                        ui.label(RichText::new(note).font(fonts::body(12.)).color(palette::MUTED));
-                    });
-                });
-            });
-        }
-        ui.add_space(8.);
-        for (title, list, current, input) in
-            [("Microphone", &s.inputs, &s.input, true), ("Speakers", &s.outputs, &s.output, false)]
-        {
-            let mut options = vec![(None, "System default".to_owned())];
-            options.extend(list.iter().map(|(id, name)| (Some(id.clone()), name.clone())));
-            let mut chosen = current.clone().filter(|id| list.iter().any(|(known, _)| known == id));
-            let options: Vec<_> = options.iter().map(|(id, name)| (id.clone(), name.as_str())).collect();
-            let before = chosen.clone();
-            form::pick(ui, None, (title, ""), &mut chosen, &options);
-            if chosen != before
-                && let Some(id) = chosen
-            {
-                let _ = self.commands.send(if input { Command::Input(id) } else { Command::Output(id) });
+            // Without any microphone the start fails too, but unmuting says so.
+            if !done && !start {
+                result = Err(MIC_ERROR);
             }
+            self.input = input;
         }
-        if buttons::text(ui, None, "Look for new devices", palette::accent()).clicked() {
-            let _ = self.commands.send(Command::Refresh);
+        let output = known(&choices.speakers, &state.outputs);
+        if start || output != self.output {
+            let done = match &output {
+                Some(id) => audio.switch_playout_device(&PlayoutDeviceId::from_unchecked_guid(id)).is_ok(),
+                None => {
+                    let open = factory.playout_is_initialized();
+                    (!open || factory.stop_playout())
+                        && factory.set_playout_device(SYSTEM_DEFAULT)
+                        && (!open || factory.init_playout() && factory.start_playout())
+                }
+            };
+            if !done && !start && result.is_ok() {
+                result = Err("Couldn’t change speakers. Look for new devices and try again.");
+            }
+            self.output = output;
         }
+        result
     }
-}
-
-/// Someone's voice, as a colour.
-const SPEAKING: Color32 = Color32::from_rgb(0x00, 0xE6, 0x76);
-
-fn icon(ui: &mut egui::Ui, icon: char, ink: Color32) {
-    let (r, _) = ui.allocate_exact_size(vec2(18., 24.), Sense::hover());
-    icons::paint(ui.painter(), r.center(), 18., icon, ink);
 }
 
 impl State {
@@ -183,23 +88,18 @@ impl State {
         self.outputs = audio.playout_devices().map(|d| (d.id.to_string(), d.name)).collect();
     }
 
-    fn participants(&mut self, room: &Room, silenced: &HashSet<String>) {
+    fn participants(&mut self, room: &Room, choices: &Choices) {
         self.level = room.local_participant().audio_level().clamp(0., 1.);
         self.members = room
             .remote_participants()
             .into_values()
             .map(|p| {
                 let id = p.identity().to_string();
-                let silenced = silenced.contains(&id);
+                let gain = choices.gain(&id);
                 let mut audible = false;
                 for publication in p.track_publications().into_values() {
                     if let Some(RemoteTrack::Audio(track)) = publication.track() {
-                        if silenced && track.is_enabled() {
-                            track.disable();
-                        }
-                        if !silenced && !track.is_enabled() {
-                            track.enable();
-                        }
+                        track.rtc_track().set_volume(gain);
                         audible |= !publication.is_muted();
                     }
                 }
@@ -209,7 +109,6 @@ impl State {
                     name: if name.is_empty() { "Guest".into() } else { name },
                     speaking: audible && p.is_speaking(),
                     audible,
-                    silenced,
                 }
             })
             .collect();
@@ -249,9 +148,10 @@ async fn enable(
     Ok(())
 }
 
-async fn run(
+pub(super) async fn run(
     hub: Hub,
     code: String,
+    mut choices: Choices,
     tx: &watch::Sender<State>,
     mut rx: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), String> {
@@ -272,7 +172,7 @@ async fn run(
     };
     let audio = PlatformAudio::new().map_err(|_| "No audio device available. Check your sound settings.")?;
     if direct {
-        return direct::run(hub, request.room, grant, audio, tx, rx).await;
+        return direct::run(hub, request.room, grant, audio, choices, tx, rx).await;
     }
     let (room, mut events) = tokio::select! {
         _=tx.closed()=>return Ok(()),
@@ -284,21 +184,25 @@ async fn run(
     }
     let mut state = State::default();
     state.devices(&audio);
+    let mut devices = InUse::default();
+    let _ = devices.follow(&audio, &state, &choices, true);
     let mut mic: Option<LocalAudioTrack> = None;
-    let mut silenced = HashSet::new();
+    if !choices.join_muted && !choices.push_to_talk {
+        state.connected = true;
+        handle_command(Command::Mic(true), &room, &audio, &mut mic, (&mut choices, &mut devices), &mut state, tx).await;
+    }
     loop {
         state.connected = room.connection_state() == ConnectionState::Connected;
         state.reconnecting = room.connection_state() == ConnectionState::Reconnecting;
         state.mic = mic.as_ref().is_some_and(|track| !track.is_muted());
-        state.participants(&room, &silenced);
+        state.participants(&room, &choices);
         tx.send_replace(state.clone());
         tokio::select! {
             biased;
             _ = tx.closed() => break,
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break };
-                state.warning = None;
-                handle_command(cmd, &room, &audio, &mut mic, &mut silenced, &mut state, tx).await;
+                handle_command(cmd, &room, &audio, &mut mic, (&mut choices, &mut devices), &mut state, tx).await;
             }
             event = events.recv() => {
                 if matches!(event, Some(RoomEvent::Disconnected {..}) | None) { break; }
@@ -318,51 +222,51 @@ async fn handle_command(
     room: &Room,
     audio: &PlatformAudio,
     mic: &mut Option<LocalAudioTrack>,
-    silenced: &mut HashSet<String>,
+    (choices, devices): (&mut Choices, &mut InUse),
     state: &mut State,
     tx: &watch::Sender<State>,
 ) {
+    let close = |mic: &Option<LocalAudioTrack>| {
+        if let Some(track) = mic {
+            track.mute();
+        }
+        let _ = audio.stop_recording();
+    };
     match cmd {
-        Command::Mic(true) if state.connected => {
-            if let Err(error) = enable(room, audio, mic, tx).await {
-                let _ = audio.stop_recording();
-                state.warning = Some(error.into());
+        Command::Mic(true) | Command::Talk(true) => {
+            if !state.connected {
+                return;
+            }
+            state.warning = enable(room, audio, mic, tx).await.err().map(str::to_owned);
+            if state.warning.is_some() {
+                close(mic);
             }
         }
-        Command::Mic(_) => {
+        Command::Mic(false) => {
+            state.warning = None;
+            close(mic);
+        }
+        Command::Talk(false) => {
             if let Some(track) = mic {
                 track.mute();
-            }
-            let _ = audio.stop_recording();
-        }
-        Command::Refresh => state.devices(audio),
-        Command::Input(id) => {
-            let device = RecordingDeviceId::from_unchecked_guid(&id);
-            if audio.switch_recording_device(&device).is_ok() {
-                state.input = Some(id);
-            } else {
-                if let Some(track) = mic {
-                    track.mute();
-                }
-                state.warning = Some(MIC_ERROR.into());
-            }
-            if mic.as_ref().is_none_or(|track| track.is_muted()) {
-                let _ = audio.stop_recording();
+                // WebRTC closes the device once everything is muted. Open it
+                // again now, or the next press waits for that.
+                let _ = audio.start_recording();
             }
         }
-        Command::Output(id) => {
-            let device = PlayoutDeviceId::from_unchecked_guid(&id);
-            if audio.switch_playout_device(&device).is_ok() {
-                state.output = Some(id);
-            } else {
-                state.warning = Some("Couldn’t change speakers. Refresh devices and retry.".into());
+        Command::Refresh => {
+            state.devices(audio);
+            state.warning = devices.follow(audio, state, choices, false).err().map(str::to_owned);
+        }
+        Command::Choose(new) => {
+            if new.push_to_talk != choices.push_to_talk {
+                close(mic);
             }
-        }
-        Command::Silence(id, true) => {
-            silenced.insert(id);
-        }
-        Command::Silence(id, false) => {
-            silenced.remove(&id);
+            *choices = *new;
+            if let Err(error) = devices.follow(audio, state, choices, false) {
+                close(mic);
+                state.warning = Some(error.into());
+            }
         }
     }
 }
