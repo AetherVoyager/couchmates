@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod community;
 pub mod fonts;
 pub mod form;
+pub mod friends;
 pub mod history;
 pub mod hub;
 pub mod icons;

@@ -7,6 +7,7 @@ use couchmates_desktop::{
     catalog::{self, Item, Row, Stream, Video},
     community::Community,
     fonts, form,
+    friends::Friends,
     history::History,
     hub::Hub,
     player::Player,
@@ -28,7 +29,7 @@ use couchmates_desktop::palette::{self, ACCENT, BACKGROUND as BASE};
 /// The settings pages, by the group they are listed under.
 const SETTINGS: [(&str, &[&str]); 2] = [
     ("Account", &["Profile", "Password and devices", "Trackers"]),
-    ("This app", &["Appearance", "Playback", "Subtitles and audio", "Voice chat", "About"]),
+    ("This app", &["Appearance", "Playback", "Subtitles and audio", "Voice chat", "Friends", "About"]),
 ];
 /// Height of the menu bar, and the page margin beside content.
 const BAR: f32 = 64.;
@@ -103,6 +104,7 @@ struct Desktop {
     versions: Option<(Video, Vec<Stream>)>,
     page: &'static str,
     community: Community,
+    friends: Friends,
     store: Option<Store>,
     preferences: couchmates_desktop::preferences::Preferences,
     voice: Voice,
@@ -659,12 +661,8 @@ impl Desktop {
                     ui.weak("No catalogs yet.");
                 }
             });
-            for (name, page) in [
-                ("My list", "My list"),
-                ("Requests", "Requests"),
-                ("Watch together", "Watch together"),
-                ("Chat", "Chat"),
-            ] {
+            for (name, page) in [("My list", "My list"), ("Requests", "Requests"), ("Watch together", "Watch together")]
+            {
                 let active = if page == "My list" { self.listing_saved } else { self.page == page };
                 if design::tab(&mut ui, name, active, page == "Requests" && unread, false).clicked() {
                     target = Some(page);
@@ -673,7 +671,7 @@ impl Desktop {
         } else {
             let menu = design::tab(&mut ui, "Menu", false, unread, true);
             egui::Popup::menu(&menu).show(|ui| {
-                for page in ["Home", "My list", "Requests", "Watch together", "Chat"] {
+                for page in ["Home", "My list", "Requests", "Watch together"] {
                     if ui.button(page).clicked() {
                         target = Some(page);
                     }
@@ -1339,6 +1337,13 @@ impl Desktop {
             }
         }
     }
+    /// The friends bubble, over every page and the player.
+    fn bubble(&mut self, ctx: &egui::Context) {
+        let player = self.playing.as_ref().map(|p| p.overlay.controls());
+        if self.friends.show(ctx, &mut self.art, &mut self.preferences, &self.room, player) {
+            self.persist();
+        }
+    }
     fn social(&mut self, ctx: &egui::Context) {
         let (hub, config) = self.session.as_ref().unwrap();
         let open = self.room.tick(ctx, self.playing.as_mut().map(|p| (&p.item, &p.video, &mut p.player)));
@@ -1355,16 +1360,17 @@ impl Desktop {
         }
         let now = self.playing.as_ref().map(|p| NowWatching {
             title: p.item.name.clone(),
-            episode: (p.item.kind == "series").then(|| p.video.title.clone()),
+            episode: (p.item.kind == "series").then(|| episode_label(&p.video)),
             meta_type: p.item.kind.clone(),
             meta_id: p.item.id.clone(),
             paused: p.player.paused(),
             room: code,
-            poster: None,
+            poster: p.item.poster.clone().filter(|url| url.starts_with("https://")),
             playback: None,
             private: false,
         });
-        self.community.presence(ctx, hub, now);
+        self.community.tick(ctx, hub);
+        self.friends.tick(ctx, hub, config, &self.preferences, &mut self.room, now);
         if let Some(media) = open {
             let config = config.clone();
             let (tx, rx) = oneshot::channel();
@@ -1410,6 +1416,12 @@ impl Desktop {
             }
         }
     }
+}
+/// An episode as friends see it, such as "S1 E3 · Pilot".
+fn episode_label(video: &Video) -> String {
+    let number = episode(video).map(|(s, e)| format!("S{s} E{e}"));
+    let title = Some(video.title.clone()).filter(|t| !t.is_empty());
+    number.into_iter().chain(title).collect::<Vec<_>>().join(" · ")
 }
 type GuestResult = Result<(Item, Video, Stream), String>;
 
@@ -1636,6 +1648,9 @@ impl eframe::App for Desktop {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.stop();
+        if let Some((hub, _)) = &self.session {
+            self.friends.leave(hub);
+        }
         couchmates_desktop::player::shutdown_graphics();
         #[cfg(any(all(windows, target_arch = "x86_64"), test))]
         self.updates.close(self.preferences.auto_update);
@@ -1655,7 +1670,9 @@ impl Desktop {
             }
             return;
         }
+        self.friends.keys(ui.ctx());
         self.social(ui.ctx());
+        self.bubble(ui.ctx());
         if self.playing.is_some() {
             self.playback(ui);
             return;
@@ -1701,7 +1718,7 @@ impl Desktop {
                     }
                     let (hub, config) = self.session.as_ref().unwrap();
                     match self.page {
-                        "Requests" | "Chat" => self.community.show(ui, hub, config, self.page),
+                        "Requests" => self.community.show(ui, hub, config, self.page),
                         "Watch together" => {
                             self.room.panel(ui, config);
                             self.voice.ui(ui);

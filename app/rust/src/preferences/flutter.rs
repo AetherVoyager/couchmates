@@ -36,6 +36,12 @@ struct Flutter {
     scale: Option<u16>,
     #[serde(rename = "flutter.s.voice.duck")]
     duck: Option<u8>,
+    #[serde(rename = "flutter.s.social.show_bubble")]
+    show_bubble: Option<bool>,
+    #[serde(rename = "flutter.s.social.bubble_in_player")]
+    bubble_in_player: Option<bool>,
+    #[serde(rename = "flutter.s.social.share_activity")]
+    share_activity: Option<bool>,
 }
 
 fn languages(value: &str) -> Result<String, &'static str> {
@@ -88,6 +94,9 @@ fn read(path: &Path, current: &Preferences) -> Result<Preferences, &'static str>
     next.autoplay = f.autoplay.unwrap_or(current.autoplay);
     next.resume = f.resume.unwrap_or(current.resume);
     next.duck = f.duck.unwrap_or(current.duck);
+    next.show_bubble = f.show_bubble.unwrap_or(current.show_bubble);
+    next.bubble_in_player = f.bubble_in_player.unwrap_or(current.bubble_in_player);
+    next.share_activity = f.share_activity.unwrap_or(current.share_activity);
     next.scale = f.scale.unwrap_or(current.scale);
     next.remember_volume = f.remember_volume.unwrap_or(current.remember_volume);
     let remembered = f.last.filter(|v| next.remember_volume && *v >= 0).map(|v| v as u8);
@@ -137,7 +146,8 @@ mod tests {
           "flutter.s.playback.volume":75,"flutter.s.playback.last_volume":0,"flutter.s.playback.autoplay_next":false,
           "flutter.s.playback.audio_languages":"EN, ml","flutter.s.playback.subtitle_languages":"FR ja",
           "flutter.s.voice.duck":25,"flutter.token":"SECRET","flutter.s.progress":"SECRET",
-          "flutter.s.playback.subtitle_size":120,"flutter.s.voice.join_muted":false}"#;
+          "flutter.s.playback.subtitle_size":120,"flutter.s.voice.join_muted":false,
+          "flutter.s.social.share_activity":false}"#;
         let current = Preferences { backdrops: false, ..Default::default() };
         let mut file = File::create_new(&path).unwrap();
         file.write_all(fixture).unwrap();
@@ -145,6 +155,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), fixture);
         assert!(!serde_json::to_string(&next).unwrap().contains("SECRET"));
         assert!(!next.backdrops && !next.resume && !next.autoplay);
+        assert!(next.show_bubble && !next.share_activity);
         assert_eq!((next.poster_width, next.volume, next.scale, next.duck), (178, 0, 120, 25));
         assert_eq!((&*next.audio, &*next.subtitles), ("en,ml", "fr,ja"));
         std::fs::write(&path,br#"{"flutter.s.playback.volume":25,"flutter.s.playback.remember_volume":false,"flutter.s.playback.last_volume":95}"#).unwrap();

@@ -173,18 +173,37 @@ impl Room {
         }
     }
     fn begin(&mut self, ui: &Ui, config: &AppConfig, join: bool) {
-        let code = if join {
-            let Some(code) = normalize(&self.typed) else {
+        let code = join.then(|| self.typed.clone());
+        self.connect(ui.ctx(), config, code);
+    }
+    /// A room is being made or joined, or reached again.
+    pub fn connecting(&self) -> bool {
+        self.link.is_some()
+    }
+    /// What last went wrong.
+    pub fn problem(&self) -> Option<&'static str> {
+        self.message
+    }
+    /// Someone else in the room goes by this name. Rooms know people by the
+    /// name they joined with, which is their Couchmates name.
+    pub fn has(&self, name: &str) -> bool {
+        let key = |name: &str| clean(name, 32).to_lowercase();
+        self.snapshot["participants"].as_array().is_some_and(|people| {
+            people.iter().any(|p| p["peerId"] != self.peer && key(p["name"].as_str().unwrap_or_default()) == key(name))
+        })
+    }
+    /// Make a room, or join the one with a code.
+    pub fn connect(&mut self, ctx: &egui::Context, config: &AppConfig, code: Option<String>) {
+        let code = match code.map(|c| normalize(&c)) {
+            Some(None) => {
                 self.message = Some("Enter a six-character code, such as K7M-Q2X.");
                 return;
-            };
-            Some(code)
-        } else {
-            None
+            }
+            code => code.flatten(),
         };
         let name = clean(&config.user.name, 32);
         match transport::connect(
-            ui.ctx().clone(),
+            ctx.clone(),
             config.watch_relay.as_deref(),
             if name.is_empty() { "Couchmate" } else { &name },
             code,

@@ -21,6 +21,12 @@ pub struct Preferences {
     pub duck: u8,
     pub poster_width: u16,
     pub backdrops: bool,
+    pub show_bubble: bool,
+    pub bubble_in_player: bool,
+    /// Friends see what plays here.
+    pub share_activity: bool,
+    /// The last emoji picked, newest first.
+    pub recent_emoji: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -38,6 +44,10 @@ impl Default for Preferences {
             duck: 40,
             poster_width: 142,
             backdrops: true,
+            show_bubble: true,
+            bubble_in_player: true,
+            share_activity: true,
+            recent_emoji: Vec::new(),
         }
     }
 }
@@ -106,6 +116,27 @@ impl Preferences {
                 form::row(ui, "Lower the movie when friends talk", "At 0% the movie keeps its volume.", |ui| {
                     form::percent(ui, &mut self.duck, 0..=100, "Lower the movie when friends talk");
                 });
+            }
+            "Friends" => {
+                form::switch(
+                    ui,
+                    "Show the who's-watching bubble",
+                    "In the bottom-right corner. When it is hidden, requests to join still pop up.",
+                    &mut self.show_bubble,
+                );
+                form::switch(
+                    ui,
+                    "Show it in the player too",
+                    "Only while the player controls are showing.",
+                    &mut self.bubble_in_player,
+                );
+                form::switch(
+                    ui,
+                    "Share what I'm watching",
+                    "Others on your Hub see the title and can ask to join you. Your room code stays private. \
+                     Your Hub's admin can always see what's playing.",
+                    &mut self.share_activity,
+                );
             }
             "About" => {
                 #[cfg(any(windows, test))]

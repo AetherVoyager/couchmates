@@ -11,7 +11,7 @@ serde_json.workspace = true
 url.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time", "macros"] }
 reqwest = { version = "0.13", default-features = false, features = ["json","rustls"] }
-eframe = { version = "0.38.1", default-features = false, features = ["links","accesskit","clipboard","default_fonts","glow","x11","wayland"] }
+eframe = { version = "0.38.1", default-features = false, features = ["links","accesskit","clipboard","default_fonts","system_fonts","glow","x11","wayland"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 image = { version = "0.25", default-features = false, features = ["jpeg","png","webp"] }
 libloading = "0.9"
@@ -21,7 +21,9 @@ livekit = { version = "0.14.0", features = ["rustls-tls-webpki-roots"], optional
 tokio-tungstenite = {version = "0.30", features=["rustls-tls-webpki-roots"]}
 futures-util = {workspace=true,features=["sink"]}
 base64.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std","clock"] }
+unicode-properties = "0.1"
+unicode-segmentation = "1"
 
 [target.'cfg(windows)'.dependencies]
 keyring-core = "1.1"

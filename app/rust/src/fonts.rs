@@ -8,7 +8,13 @@ const BODY: [&str; 3] = ["segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"];
 #[cfg(not(windows))]
 const BODY: [&str; 3] = ["NotoSans-Regular.ttf", "NotoSans-SemiBold.ttf", "NotoSans-Bold.ttf"];
 
-fn body_file(name: &str) -> Option<Vec<u8>> {
+/// The system's colour emoji, used for what the body face doesn't have.
+#[cfg(windows)]
+const EMOJI: &str = "seguiemj.ttf";
+#[cfg(not(windows))]
+const EMOJI: &str = "NotoColorEmoji.ttf";
+
+fn system_file(name: &str) -> Option<Vec<u8>> {
     #[cfg(windows)]
     let folder = std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("Fonts");
     #[cfg(not(windows))]
@@ -25,11 +31,19 @@ pub fn install(ctx: &Context) {
     ] {
         fonts.font_data.insert(name.into(), FontData::from_static(bytes).into());
     }
+    // egui's own emoji are one colour, and would be used before the system's.
+    for list in fonts.families.values_mut() {
+        list.retain(|name| name != "NotoEmoji-Regular" && name != "emoji-icon-font");
+    }
+    if let Some(bytes) = system_file(EMOJI) {
+        fonts.font_data.insert(EMOJI.into(), FontData::from_owned(bytes).into());
+        fonts.families.entry(FontFamily::Proportional).or_default().push(EMOJI.into());
+    }
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     let mut regular = fallback.clone();
     for (family, file) in [FontFamily::Proportional, named("Semibold"), named("Bold")].into_iter().zip(BODY) {
         let mut list = regular.clone();
-        if let Some(bytes) = body_file(file) {
+        if let Some(bytes) = system_file(file) {
             fonts.font_data.insert(file.into(), FontData::from_owned(bytes).into());
             list.insert(0, file.into());
         }

@@ -24,6 +24,8 @@ pub struct Overlay {
     stats: bool,
     texture: Option<TextureHandle>,
     last_input: Option<f64>,
+    /// The controls are showing.
+    controls: bool,
     menu: Option<Menu>,
     preview: Option<f64>,
     dragging: bool,
@@ -47,6 +49,11 @@ pub struct Overlay {
 impl Overlay {
     pub fn timer_active(&self) -> bool {
         self.timer.is_some()
+    }
+
+    /// Whether the controls are showing. The friends bubble shows with them.
+    pub fn controls(&self) -> bool {
+        self.controls
     }
 
     /// True once after the viewer asked for the next episode.
@@ -324,6 +331,7 @@ pub fn show(
         || state.preview.is_some()
         || p.paused()
         || state.focused;
+    state.controls = visible;
     ui.ctx().request_repaint_after(Duration::from_millis(if p.paused() { 100 } else { 12 }));
     // Subtitles move up while the controls are showing, instead of behind them.
     let controls = if visible { 88. / f64::from(area.height().max(1.)) * 100. } else { 0. };
