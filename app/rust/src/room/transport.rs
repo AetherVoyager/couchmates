@@ -2,19 +2,23 @@
 use eframe::egui::Context;
 use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 use tokio::{
-    net::TcpStream,
-    sync::mpsc,
+    net::{TcpStream, lookup_host},
+    sync::{mpsc, oneshot},
     time::{sleep, timeout},
 };
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    MaybeTlsStream, WebSocketStream, client_async_tls_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 use url::Url;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+const CONNECT: Duration = Duration::from_secs(8);
 const OFFLINE: &str = "Couldn't reach the watch party relay.";
 pub(super) const RELAYS: [(&str, &str); 3] = [
     ("2345678", "wss://na.relay.openwatch.party/v1/ws"),
@@ -70,9 +74,32 @@ async fn send(socket: &mut Socket, msg: Value) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
+/// Try a relay's addresses a quarter of a second apart and take the first that
+/// answers, so that broken IPv6 doesn't hold up IPv4 (as in RFC 8305).
+async fn dial(addresses: impl Iterator<Item = SocketAddr>) -> Option<TcpStream> {
+    let mut calls: FuturesUnordered<_> = (0..)
+        .zip(addresses)
+        .map(|(turn, address)| async move {
+            sleep(Duration::from_millis(250 * turn)).await;
+            TcpStream::connect(address).await.ok()
+        })
+        .collect();
+    while let Some(call) = calls.next().await {
+        if call.is_some() {
+            return call;
+        }
+    }
+    None
+}
+
 async fn probe(url: &str) -> Option<(Socket, Clock)> {
     let config = WebSocketConfig::default().max_message_size(Some(65536)).max_frame_size(Some(65536));
-    let (mut socket, _) = connect_async_with_config(url, Some(config), true).await.ok()?;
+    let address = Url::parse(url).ok()?;
+    let host = address.host_str()?.trim_matches(['[', ']']);
+    let port = address.port().unwrap_or(if address.scheme() == "wss" { 443 } else { 80 });
+    let stream = dial(lookup_host((host, port)).await.ok()?).await?;
+    let _ = stream.set_nodelay(true);
+    let (mut socket, _) = client_async_tls_with_config(url, stream, Some(config), None).await.ok()?;
     let sent = Instant::now();
     send(&mut socket, json!({"type":"ping","id":1})).await.ok()?;
     while let Some(Ok(msg)) = socket.next().await {
@@ -86,7 +113,7 @@ async fn probe(url: &str) -> Option<(Socket, Clock)> {
     None
 }
 
-async fn race(urls: &[String]) -> Option<(String, Socket, Clock)> {
+async fn race(urls: &[String]) -> Option<Reached> {
     let mut probes: FuturesUnordered<_> = urls
         .iter()
         .map(|url| async move {
@@ -100,6 +127,32 @@ async fn race(urls: &[String]) -> Option<(String, Socket, Clock)> {
         }
     }
     None
+}
+
+type Reached = (String, Socket, Clock);
+
+/// A relay being reached before there is a room to make on it.
+pub(super) struct Ready {
+    since: Instant,
+    relay: oneshot::Receiver<Option<Reached>>,
+}
+impl Ready {
+    /// Relays drop connections that stay quiet for a minute.
+    pub fn fresh(&self) -> bool {
+        self.since.elapsed() < Duration::from_secs(30)
+    }
+}
+
+pub(super) fn prepare(base: Option<&str>) -> Option<Ready> {
+    let urls = endpoints(base, None).ok()?;
+    let (mut send, relay) = oneshot::channel();
+    tokio::spawn(async move {
+        tokio::select! {
+            () = send.closed() => {}
+            reached = timeout(CONNECT, race(&urls)) => { let _ = send.send(reached.ok().flatten()); }
+        }
+    });
+    Some(Ready { since: Instant::now(), relay })
 }
 
 pub(super) enum Event {
@@ -155,6 +208,7 @@ impl Worker {
         let mut best = clock;
         let mut ping = 1_u64;
         let mut sent = Instant::now();
+        let began = sent;
         let mut last = sent;
         self.connected = false;
         loop {
@@ -165,7 +219,7 @@ impl Worker {
                     return Ok(());
                 }
                 _=sleep(Duration::from_millis(interval).saturating_sub(sent.elapsed()))=>{
-                    if last.elapsed()>=Duration::from_secs(15) || (!self.connected && clock.at.elapsed()>=Duration::from_secs(10)){return Err(DropReason::Network)}
+                    if last.elapsed()>=Duration::from_secs(15) || (!self.connected && began.elapsed()>=Duration::from_secs(10)){return Err(DropReason::Network)}
                     ping+=1;
                     sent=Instant::now();
                     send(&mut socket,json!({"type":"ping","id":ping})).await.map_err(|_|DropReason::Network)?;
@@ -227,7 +281,7 @@ impl Worker {
         }
     }
 
-    async fn run(&mut self, mut urls: Vec<String>, hello: Value) -> Result<(), &'static str> {
+    async fn run(&mut self, mut urls: Vec<String>, hello: Value, mut ready: Option<Ready>) -> Result<(), &'static str> {
         let mut deadline = None;
         let mut backoff = 500u64;
         let mut refreshed = false;
@@ -242,9 +296,15 @@ impl Worker {
                     return Err("No relay serves that room code.");
                 }
             }
+            let early = ready.is_some();
             let opened = tokio::select! {
                 _=self.events.closed()=>return Ok(()),
-                result=timeout(Duration::from_secs(8),race(&urls))=>result.ok().flatten(),
+                opened=async {
+                    match ready.take() {
+                        Some(ready) => ready.relay.await.ok().flatten(),
+                        None => timeout(CONNECT, race(&urls)).await.ok().flatten(),
+                    }
+                }=>opened,
             };
             if let Some((url, socket, clock)) = opened {
                 while self.commands.try_recv().is_ok() {}
@@ -270,6 +330,8 @@ impl Worker {
                         }
                         return Err("Room not found. Check the code.");
                     }
+                    // It was lost while it waited for a room.
+                    Err(DropReason::Network) if self.resume.is_none() && early => continue,
                     Err(DropReason::Network) if self.resume.is_none() => return Err(OFFLINE),
                     Err(DropReason::Network) => {}
                 }
@@ -279,6 +341,8 @@ impl Worker {
                     backoff = 500;
                     self.post(Event::Reconnecting).await.map_err(|_| OFFLINE)?;
                 }
+            } else if early {
+                continue;
             } else if self.resume.is_none() {
                 return Err(OFFLINE);
             }
@@ -305,6 +369,7 @@ pub(super) fn connect(
     base: Option<&str>,
     name: &str,
     code: Option<String>,
+    ready: Option<Ready>,
 ) -> Result<Link, &'static str> {
     let urls = endpoints(base, code.as_deref())?;
     let (commands, inbox) = mpsc::channel(32);
@@ -323,7 +388,7 @@ pub(super) fn connect(
         hello["code"] = code.into();
     }
     tokio::spawn(async move {
-        if let Err(message) = worker.run(urls, hello).await {
+        if let Err(message) = worker.run(urls, hello, ready).await {
             let _ = worker.post(Event::Failed(message)).await;
         }
     });
@@ -333,6 +398,7 @@ pub(super) fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
     #[test]
     fn routes_codes_and_custom_bases() {
         assert_eq!(endpoints(None, Some("K7MQ2X")).unwrap(), [RELAYS[2].1]);
@@ -341,8 +407,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_address_that_fails_does_not_stop_the_next() {
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let open = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = open.local_addr().unwrap();
+        assert_eq!(dial([closed, address].into_iter()).await.unwrap().peer_addr().unwrap(), address);
+        assert!(dial([closed].into_iter()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_room_is_made_on_the_relay_reached_before() {
+        async fn answer(listener: &TcpListener) -> WebSocketStream<TcpStream> {
+            let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            ws.send(Message::Text(json!({"type":"pong","id":1,"serverTime":125}).to_string().into())).await.unwrap();
+            ws
+        }
+        async fn made(ws: &mut WebSocketStream<TcpStream>) {
+            assert!(ws.next().await.unwrap().unwrap().to_text().unwrap().contains("create"));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let start = |ready| connect(Context::default(), Some(&base), "Host", None, ready).unwrap();
+        timeout(Duration::from_secs(5), async {
+            let ready = prepare(Some(&base));
+            let mut ws = answer(&listener).await;
+            let link = start(ready);
+            made(&mut ws).await;
+            drop(link);
+            // One that was lost meanwhile is replaced.
+            let ready = prepare(Some(&base));
+            drop(answer(&listener).await);
+            let _link = start(ready);
+            made(&mut answer(&listener).await).await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn relay_round_trip() {
-        use tokio::net::TcpListener;
         async fn read(socket: &mut WebSocketStream<TcpStream>) -> Value {
             let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
             serde_json::from_str(&text).unwrap()
@@ -363,7 +467,7 @@ mod tests {
             ack.send(()).unwrap();
             assert_eq!(read(&mut ws).await["type"], "leave");
         });
-        let mut link = connect(Context::default(), Some(&base), "Viewer", Some("K7MQ2X".into())).unwrap();
+        let mut link = connect(Context::default(), Some(&base), "Viewer", Some("K7MQ2X".into()), None).unwrap();
         let Some(Event::Message(msg, _)) = timeout(Duration::from_secs(3), link.events.recv()).await.unwrap() else {
             panic!("join failed")
         };

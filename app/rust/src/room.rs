@@ -49,6 +49,18 @@ pub struct RoomMedia {
     pub id: String,
     pub stream_id: String,
     pub title: String,
+    /// The size of the host's file, to find the same version among several.
+    pub size: Option<u64>,
+}
+
+/// What the player is showing, for the room.
+pub struct Active<'a> {
+    pub item: &'a Item,
+    pub video: &'a Video,
+    pub size: Option<u64>,
+    /// Where it is about to go on from, in seconds.
+    pub resume: Option<f64>,
+    pub player: &'a mut Player,
 }
 
 fn safe_id(id: &str) -> bool {
@@ -79,6 +91,7 @@ impl RoomMedia {
             id,
             stream_id,
             title,
+            size: media["file"]["sizeBytes"].as_u64().filter(|n| *n > 0),
         })
     }
 
@@ -113,6 +126,9 @@ impl RoomMedia {
             meta
         };
         media["durationMs"] = ms.into();
+        if let Some(size) = self.size {
+            media["file"] = json!({"sizeBytes":size});
+        }
         media["ext"] = json!({"app.couchmates":{"type":self.kind,"id":self.id,"stream":self.stream_id}});
         Some(media)
     }
@@ -122,6 +138,7 @@ impl RoomMedia {
 pub struct Room {
     typed: String,
     link: Option<Link>,
+    ready: Option<transport::Ready>,
     message: Option<&'static str>,
     peer: String,
     snapshot: Value,
@@ -185,6 +202,15 @@ impl Room {
     pub fn current_media(&self) -> Option<&RoomMedia> {
         self.media.as_ref()
     }
+    /// Where the room is in its video, in seconds.
+    pub fn at(&self) -> Option<f64> {
+        let clock = self.clock.filter(|_| self.duration > 0)?;
+        Some(target(&self.snapshot, clock.now(), self.duration).0)
+    }
+    /// The room waits for the user to accept a copy of another length.
+    pub fn asks(&self) -> bool {
+        self.mismatch && !self.accepted
+    }
     pub fn leave(&mut self) {
         *self = Self::default();
     }
@@ -235,11 +261,13 @@ impl Room {
             code => code.flatten(),
         };
         let name = clean(&config.user.name, 32);
+        let ready = self.ready.take().filter(|r| code.is_none() && r.fresh());
         match transport::connect(
             ctx.clone(),
             config.watch_relay.as_deref(),
             if name.is_empty() { "Couchmate" } else { &name },
             code,
+            ready,
         ) {
             Ok(link) => {
                 self.link = Some(link);
@@ -272,6 +300,10 @@ impl Room {
         cards::paragraph(ui, text, fonts::body(14.), palette::MUTED, 0, 1.43);
         ui.add_space(18.);
         let busy = self.connecting();
+        // Reach a relay while the user reads, so that the room is there at once.
+        if !busy && self.ready.as_ref().is_none_or(|r| !r.fresh()) {
+            self.ready = transport::prepare(config.watch_relay.as_deref());
+        }
         if wide(ui, icons::ADD, "Start a room", !busy).clicked() {
             self.begin(ui, config, false);
         }
@@ -488,12 +520,12 @@ impl Room {
         self.last_status = Some((Instant::now(), status));
     }
 
-    pub fn tick(&mut self, ctx: &egui::Context, active: Option<(&Item, &Video, &mut Player)>) -> Option<RoomMedia> {
+    pub fn tick(&mut self, ctx: &egui::Context, active: Option<Active>) -> Option<RoomMedia> {
         self.link.as_ref()?;
         let open = self.receive();
         let clock = self.clock?;
         ctx.request_repaint_after(Duration::from_millis(if active.is_some() { 100 } else { 1000 }));
-        let Some((item, video, player)) = active else {
+        let Some(Active { item, video, size, resume, player }) = active else {
             self.previous = None;
             self.follow = follow::Follow::default();
             if !self.reconnecting && self.shared.take().is_some() && self.host() {
@@ -525,8 +557,11 @@ impl Room {
                     id: item.id.clone(),
                     stream_id: video.id.clone(),
                     title: item.name.clone(),
+                    size,
                 };
                 if let Some(descriptor) = media.descriptor(&video.title, ms) {
+                    // Everyone starts where the host goes on, not at the beginning.
+                    let position = resume.filter(|at| *at < duration).unwrap_or(position);
                     self.send(json!({"type":"setMedia","media":descriptor,"positionMs":(position*1000.) as u64,"autoplay":!player.paused()}));
                     self.shared = Some(video.id.clone());
                 } else {
@@ -625,10 +660,12 @@ mod tests {
             id: "tt123".into(),
             stream_id: "tt123:2:5".into(),
             title: "Show".into(),
+            size: Some(734003200),
         };
         let mut descriptor = m.descriptor("Fifth", 90000).unwrap();
         assert_eq!(descriptor["episode"], 5);
         assert_eq!(RoomMedia::parse(&descriptor), Some(m.clone()));
+        assert_eq!(descriptor["file"], json!({"sizeBytes":734003200}));
         descriptor["ext"] = Value::Null;
         assert_eq!(RoomMedia::parse(&descriptor), Some(m));
         descriptor["series"]["ids"]["imdb"] = "https://test.invalid/".into();

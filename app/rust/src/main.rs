@@ -15,7 +15,7 @@ use couchmates_desktop::{
     palette,
     player::Player,
     requests::{self, Requests},
-    room::Room,
+    room::{Active, Room},
     storage::Store,
     toasts, tracks, transport,
     voice::Voice,
@@ -102,6 +102,8 @@ struct Playing {
     videos: Vec<Video>,
     player: Player,
     resume: Option<f64>,
+    /// The size of the file, by which a watch party knows it.
+    size: Option<u64>,
     last_sample: Option<std::time::Instant>,
     last_save: std::time::Instant,
     tracking: Option<tokio::sync::watch::Sender<ScrobbleRequest>>,
@@ -508,8 +510,22 @@ impl Desktop {
     }
 
     fn play(&mut self, item: Item, video: Video, videos: Vec<Video>, choice: &Choice, resume: Option<f64>) {
+        self.play_from(item, video, videos, choice, resume, None);
+    }
+
+    /// `start` opens the video there. `resume` moves there once it is open, which
+    /// is slower but safe where this version may be shorter than that.
+    fn play_from(
+        &mut self,
+        item: Item,
+        video: Video,
+        videos: Vec<Video>,
+        choice: &Choice,
+        resume: Option<f64>,
+        start: Option<f64>,
+    ) {
         self.stop();
-        match Player::open_stream(&choice.stream, self.preferences.hardware) {
+        match Player::open_stream(&choice.stream, self.preferences.hardware, start) {
             Ok(mut player) => {
                 let mut prefs = self.preferences.clone();
                 prefs.normalize();
@@ -530,6 +546,7 @@ impl Desktop {
                     videos,
                     player,
                     resume,
+                    size: choice.stream.facts.bytes,
                     last_sample: None,
                     last_save: std::time::Instant::now(),
                     tracking,
@@ -698,7 +715,17 @@ impl Desktop {
     fn social(&mut self, ctx: &egui::Context) {
         let (hub, config) = self.session.as_ref().unwrap();
         self.requests.tick(ctx, hub, config);
-        let open = self.room.tick(ctx, self.playing.as_mut().map(|p| (&p.item, &p.video, &mut p.player)));
+        let asked = self.room.asks();
+        let active = self.playing.as_mut().map(|p| Active {
+            item: &p.item,
+            video: &p.video,
+            size: p.size,
+            resume: p.resume,
+            player: &mut p.player,
+        });
+        let open = self.room.tick(ctx, active);
+        // Everyone waits for the answer, and the question is on the sheet.
+        self.party_panel |= self.room.asks() && !asked;
         let code = self.room.code().map(str::to_owned);
         if code != self.voice_code {
             self.guest = Job::default();
@@ -724,13 +751,14 @@ impl Desktop {
         self.friends.tick(ctx, hub, config, &self.preferences, &mut self.room, now);
         if let Some(media) = open {
             let config = config.clone();
+            let known = self.rows.iter().flat_map(|r| &r.items).next();
+            let known = known.and_then(|i| i.sibling(&media.kind, &media.id, &media.title));
             self.guest = Job::new(ctx, async move {
-                let item = Item::lookup(&config, &media.kind, &media.id, &media.title).await?;
-                let (item, videos) = item.full_details().await?;
-                let video =
-                    videos.into_iter().find(|v| v.id == media.stream_id).ok_or("The shared episode is unavailable.")?;
-                let stream = video.streams().await?.into_iter().next().ok_or("No matching stream.")?;
-                Ok((item, video, stream))
+                let item = match known {
+                    Some(item) => item,
+                    None => Item::lookup(&config, &media.kind, &media.id, &media.title).await?,
+                };
+                item.shared(&media.stream_id, media.size).await
             });
         }
         if self.room.current_media().is_none() {
@@ -738,7 +766,11 @@ impl Desktop {
         }
         match self.guest.take() {
             Some(Ok((item, video, stream))) => {
-                self.play(item, video, Vec::new(), &Choice { stream, audio: None, subtitle: None }, None);
+                // Only the host's own version is sure to be long enough to open there.
+                let same = self.room.current_media().is_some_and(|m| m.size.is_some() && m.size == stream.facts.bytes);
+                let start = self.room.at().filter(|at| same && *at > 0.);
+                let choice = Choice { stream, audio: None, subtitle: None };
+                self.play_from(item, video, Vec::new(), &choice, None, start);
                 if self.playing.is_none() {
                     self.room.unavailable();
                 }

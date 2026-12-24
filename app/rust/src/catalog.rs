@@ -580,6 +580,24 @@ impl Item {
         Ok(item)
     }
 
+    /// Another title of the same add-ons, whose manifests need no second download.
+    pub fn sibling(&self, kind: &str, id: &str, name: &str) -> Option<Self> {
+        let saved = SavedItem { id: id.into(), kind: kind.into(), name: name.into() };
+        self.providers.ready.then(|| saved.restore(&self.providers).ok()).flatten()
+    }
+
+    /// The video with this id and the version of it that a watch party plays:
+    /// the file of the same size, or the first one when there is none.
+    pub async fn shared(self, id: &str, size: Option<u64>) -> Result<(Self, Video, Stream), String> {
+        let wanted = Video { id: id.into(), ..self.movie() };
+        let (details, streams) = tokio::join!(self.full_details(), wanted.streams());
+        let (item, videos) = details?;
+        let video = videos.into_iter().find(|v| v.id == id).ok_or("The shared episode is unavailable.")?;
+        let mut streams = streams?;
+        let same = streams.iter().position(|s| size.is_some() && s.facts.bytes == size).unwrap_or(0);
+        Ok((item, video, streams.swap_remove(same)))
+    }
+
     fn parse(providers: &Arc<Providers>, kind: &str, m: &Value) -> Option<Self> {
         let id = field(m, "id")?;
         let mut item = SavedItem {
@@ -834,6 +852,42 @@ mod tests {
             assert!(parse_stream(&unsupported, Some("Extra")).is_none());
             assert!(parse_stream(&unsupported, None).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn a_watch_party_opens_the_same_version_as_its_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let source = Source {
+            base: format!("http://{}", listener.local_addr().unwrap()),
+            extra_name: None,
+            manifest: Value::Null,
+        };
+        std::thread::spawn(move || {
+            // The details and the versions are asked for at the same time.
+            let sockets: Vec<_> = (0..6).map(|_| listener.accept().unwrap().0).collect();
+            for mut socket in sockets {
+                let line = BufReader::new(&socket).lines().next().unwrap().unwrap();
+                let body = if line.contains("/meta/") {
+                    json!({"meta":{"name":"Example"}})
+                } else {
+                    json!({"streams":[
+                        {"url":"https://example.org/long","size_bytes":200},
+                        {"url":"https://example.org/short","size_bytes":100},
+                    ]})
+                }
+                .to_string();
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                    .unwrap();
+            }
+        });
+        let providers = Arc::new(Providers { ready: true, client: Client::new(), sources: vec![source] });
+        let any =
+            SavedItem { id: "tt1".into(), kind: "movie".into(), name: String::new() }.restore(&providers).unwrap();
+        let open = |size| any.sibling("movie", "tt42", "Example").unwrap().shared("tt42", size);
+        let (same, other, unknown) = tokio::join!(open(Some(100)), open(Some(7)), open(None));
+        assert_eq!(same.unwrap().2.url, "https://example.org/short");
+        assert_eq!(other.unwrap().2.url, "https://example.org/long");
+        assert_eq!(unknown.unwrap().2.url, "https://example.org/long");
     }
 
     #[tokio::test]

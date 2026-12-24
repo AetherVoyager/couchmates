@@ -291,25 +291,26 @@ pub struct Player {
 
 impl Player {
     pub fn open(url: &str) -> Result<Self, String> {
-        Self::open_with_headers(url, &StreamHeaders::default())
+        Self::open_with_headers(url, &StreamHeaders::default(), None)
     }
 
     /// `hardware` decodes on the graphics card where that is safe.
-    pub fn open_stream(stream: &Stream, hardware: bool) -> Result<Self, String> {
-        let mut player = Self::open_with_headers(&stream.url, &stream.headers)?;
+    /// `start` opens it there, in seconds, instead of loading the beginning first.
+    pub fn open_stream(stream: &Stream, hardware: bool, start: Option<f64>) -> Result<Self, String> {
+        let mut player = Self::open_with_headers(&stream.url, &stream.headers, start)?;
         if !hardware {
             player.set(c"hwdec", "no");
         }
         Ok(player)
     }
 
-    fn open_with_headers(url: &str, headers: &StreamHeaders) -> Result<Self, String> {
+    fn open_with_headers(url: &str, headers: &StreamHeaders, start: Option<f64>) -> Result<Self, String> {
         if let Some(target) = graphics::Target::new()
-            && let Ok(player) = Self::with_renderer(url, headers, Some(target), None)
+            && let Ok(player) = Self::with_renderer(url, headers, Some(target), start)
         {
             return Ok(player);
         }
-        Self::with_renderer(url, headers, None, None)
+        Self::with_renderer(url, headers, None, start)
     }
 
     fn with_renderer(
@@ -852,6 +853,7 @@ mod tests {
         let mut p = Player::open_with_headers(
             &url,
             &StreamHeaders { agent: Some("CouchmatesFixture".into()), ..Default::default() },
+            None,
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);

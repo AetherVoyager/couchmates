@@ -47,6 +47,7 @@ fn start(listener: &TcpListener, host: bool) -> Room {
         Some(&base),
         if host { "Host" } else { "Guest" },
         (!host).then(|| "K7MQ2X".into()),
+        None,
     )
     .unwrap();
     Room { link: Some(link), ..Room::default() }
@@ -89,8 +90,13 @@ async fn two_clients_share_title_hold_seek_and_play() {
     write(&mut g, &joined("guest", &snapshot(2, 0, "idle"), &Value::Null)).await;
     wait(&mut guest, 2).await;
     assert!(!guest.host());
-    let movie =
-        RoomMedia { kind: "movie".into(), title: "Example".into(), id: "tt123".into(), stream_id: "tt123".into() };
+    let movie = RoomMedia {
+        kind: "movie".into(),
+        title: "Example".into(),
+        id: "tt123".into(),
+        stream_id: "tt123".into(),
+        size: Some(7),
+    };
     host.shared = Some(movie.stream_id.clone());
     host.send(json!({"type":"setMedia","media":movie.descriptor("Example",90000).unwrap(),"positionMs":5000}));
     let request = command(&mut h, "setMedia").await;

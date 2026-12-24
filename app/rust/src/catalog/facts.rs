@@ -10,7 +10,7 @@ pub struct Facts {
     pub video: Option<String>,
     pub audio: Option<String>,
     pub language: Option<String>,
-    bytes: Option<u64>,
+    pub bytes: Option<u64>,
 }
 
 fn size(bytes: u64) -> String {
