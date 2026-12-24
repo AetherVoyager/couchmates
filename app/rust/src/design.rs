@@ -1,25 +1,11 @@
-//! Native typography, Couchmates mark and original dusk artwork.
+//! The theme, Couchmates mark and original dusk artwork.
 use super::{ACCENT, BASE};
+use couchmates_desktop::fonts;
 use eframe::egui::*;
 
-pub fn fonts(ctx: &Context) {
-    let mut fonts = FontDefinitions::default();
-    let body = FontFamily::Proportional;
-    for (name, bytes) in [
-        ("Bricolage", include_bytes!("../../ui/assets/fonts/BricolageGrotesque-Medium.ttf").as_slice()),
-        ("Display", include_bytes!("../../ui/assets/fonts/BricolageGrotesque-ExtraBold.ttf").as_slice()),
-    ] {
-        fonts.font_data.insert(name.into(), FontData::from_static(bytes).into());
-    }
-    let list = fonts.families.get_mut(&body).unwrap();
-    list.insert(0, "Bricolage".into());
-    let mut display = list.clone();
-    display.insert(0, "Display".into());
-    fonts.families.insert(FontFamily::Name("Display".into()), display);
-    ctx.set_fonts(fonts);
-}
+/// Page and section titles.
 pub fn title(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("Display".into()))
+    fonts::heading(size)
 }
 /// Applies to every page, menu and popup.
 pub fn theme(ctx: &Context) {

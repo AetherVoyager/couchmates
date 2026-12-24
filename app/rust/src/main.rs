@@ -6,13 +6,13 @@ use couchmates_desktop::{
     art::Art,
     catalog::{self, Item, Row, Stream, Video},
     community::Community,
-    form,
+    fonts, form,
     history::History,
     hub::Hub,
     player::Player,
     room::Room,
     storage::Store,
-    transport,
+    toasts, transport,
     voice::Voice,
 };
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui, vec2};
@@ -49,7 +49,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             couchmates_desktop::player::install_graphics(cc);
-            design::fonts(&cc.egui_ctx);
+            fonts::install(&cc.egui_ctx);
             design::theme(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             Ok(Box::new(Desktop::open(&cc.egui_ctx)))
@@ -1632,6 +1632,7 @@ fn hero(ui: &mut Ui, art: &mut Art, item: &Item, index: &mut usize, count: usize
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.render(ui);
+        toasts::draw(ui.ctx());
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.stop();
@@ -1741,7 +1742,7 @@ mod tests {
     async fn sign_in_frame_masks_password() {
         let mut app = Desktop { password: "never-display-this".into(), ..Desktop::default() };
         let ctx = egui::Context::default();
-        design::fonts(&ctx);
+        fonts::install(&ctx);
         for size in [vec2(600., 460.), vec2(1160., 740.)] {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -1765,7 +1766,7 @@ mod tests {
     #[tokio::test]
     async fn saved_sign_in_never_flashes_the_form() {
         let ctx = egui::Context::default();
-        design::fonts(&ctx);
+        fonts::install(&ctx);
         let shows_form = |app: &mut Desktop| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1160., 740.))),
@@ -1791,7 +1792,7 @@ mod tests {
     #[tokio::test]
     async fn every_settings_page_draws_and_leaves_choices_alone() {
         let ctx = egui::Context::default();
-        design::fonts(&ctx);
+        fonts::install(&ctx);
         design::theme(&ctx);
         for size in [vec2(600., 460.), vec2(1160., 740.)] {
             for page in SETTINGS[1].1 {
