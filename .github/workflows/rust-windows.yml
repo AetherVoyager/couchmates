@@ -52,7 +52,8 @@ jobs:
       # The prebuilt WebRTC library uses the static MSVC runtime. Pass --target
       # explicitly so the flags do not apply to build scripts and proc macros.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
-      FEATURES: ${{ inputs.livekit && '--features=livekit' || '' }}
+      # Releases always have voice chat.
+      FEATURES: ${{ (github.event_name == 'push' || inputs.livekit) && '--features=livekit' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,7 +63,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
-          key: preview-${{ inputs.livekit }}
+          key: preview-${{ github.event_name == 'push' || inputs.livekit }}
       - name: Test desktop and shared contracts
         run: cargo test --locked --target x86_64-pc-windows-msvc -p couchmates-core -p couchmates-desktop ${{ env.FEATURES }}
       - name: Build the desktop client

@@ -18,7 +18,7 @@ Download the artifact from the relevant **Rust Windows preview** run and extract
 
 ## Updates and releases
 
-To release, set `version` in `app/rust/Cargo.toml` to the new `X.Y.Z`, run `cargo check -p couchmates-desktop` so `Cargo.lock` follows, and push that as a commit of its own to `rust-port` or `main`. The [workflow](../.github/workflows/rust-windows.yml) tests, builds, tries the update on a real installation and publishes `rust-vX.Y.Z`. GitHub refuses to publish a commit that also edits a workflow. Versions with a suffix, such as `0.9.1-dev`, never release.
+To release, set `version` in `app/rust/Cargo.toml` to the new `X.Y.Z`, run `cargo check -p couchmates-desktop` so `Cargo.lock` follows, and push that as a commit of its own to `rust-port` or `main`. The [workflow](../.github/workflows/rust-windows.yml) tests, builds with LiveKit voice chat, tries the update on a real installation and publishes `rust-vX.Y.Z`. GitHub refuses to publish a commit that also edits a workflow. Versions with a suffix, such as `0.9.1-dev`, never release.
 
 Rust releases stay marked as pre-releases. The Hub and the Flutter app follow GitHub's *latest release*, which skips pre-releases, so they never offer the Rust installer.
 
