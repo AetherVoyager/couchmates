@@ -87,6 +87,8 @@ struct Desktop {
     password: String,
     #[cfg(windows)]
     remember: bool,
+    /// When the check of a saved sign-in began, until its answer arrives.
+    restoring: Option<std::time::Instant>,
     credits: catalog::CreditPanel,
     #[cfg(any(all(windows, target_arch = "x86_64"), test))]
     updates: updates::Updates,
@@ -135,6 +137,7 @@ impl Desktop {
                 Ok(Some((address, hub))) => {
                     app.address = address;
                     app.remember = true;
+                    app.restoring = Some(std::time::Instant::now());
                     app.start(_ctx, async move {
                         match hub.config().await {
                             Ok(config) => Ok(Update::SignedIn(hub, Box::new(config))),
@@ -207,6 +210,7 @@ impl Desktop {
             Err(_) => Err("The background task stopped. Try again.".into()),
         };
         self.task = None;
+        self.restoring = None;
         match result {
             Err(e) => self.error = Some(e),
             Ok(Update::SignedIn(hub, config)) => {
@@ -286,6 +290,21 @@ impl Desktop {
             Ok(Update::Requested) => {
                 self.community.refresh_requests();
                 self.notice = Some("Request sent. Check Requests for updates.".into());
+            }
+        }
+    }
+
+    /// Shown instead of the sign-in form while a saved sign-in is checked.
+    /// The spinner waits a second, so a quick start shows only the logo.
+    fn opening(ui: &mut Ui, since: std::time::Instant) {
+        const PATIENCE: Duration = Duration::from_secs(1);
+        let center = ui.max_rect().center();
+        design::mark(ui.painter(), center, 96.);
+        match PATIENCE.checked_sub(since.elapsed()) {
+            Some(left) if !left.is_zero() => ui.ctx().request_repaint_after(left),
+            _ => {
+                let spot = egui::Rect::from_center_size(center + vec2(0., 88.), vec2(24., 24.));
+                ui.put(spot, egui::Spinner::new().size(24.).color(palette::MUTED));
             }
         }
     }
@@ -1629,7 +1648,10 @@ impl Desktop {
             self.logout(true);
         }
         if self.session.is_none() {
-            self.login(ui);
+            match self.restoring {
+                Some(since) => Self::opening(ui, since),
+                None => self.login(ui),
+            }
             return;
         }
         self.social(ui.ctx());
@@ -1738,6 +1760,32 @@ mod tests {
             assert!(text.contains(&"Sign in"));
             assert!(!text.iter().any(|s| s.contains(&app.password)));
         }
+    }
+
+    #[tokio::test]
+    async fn saved_sign_in_never_flashes_the_form() {
+        let ctx = egui::Context::default();
+        design::fonts(&ctx);
+        let shows_form = |app: &mut Desktop| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1160., 740.))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render(ui));
+            output.textures_delta.clear();
+            assert!(!output.shapes.is_empty());
+            output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Welcome back"))
+        };
+        let (answer, task) = oneshot::channel();
+        let now = std::time::Instant::now();
+        let mut app = Desktop { restoring: Some(now), task: Some(task), ..Desktop::default() };
+        assert!(!shows_form(&mut app));
+        app.restoring = now.checked_sub(Duration::from_secs(5));
+        assert!(!shows_form(&mut app));
+        // A refused or failed check falls back to the form, with the reason.
+        assert!(answer.send(Err("offline".into())).is_ok());
+        assert!(shows_form(&mut app));
+        assert_eq!(app.error.as_deref(), Some("offline"));
     }
 
     #[tokio::test]
