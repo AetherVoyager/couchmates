@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "couchmates-desktop"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "base64 0.23.1",
  "chrono",
