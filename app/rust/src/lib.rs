@@ -29,3 +29,10 @@ pub mod transport;
 pub mod updater;
 pub mod voice;
 pub mod work;
+
+/// Choose the TLS backend for every connection. Voice chat brings a second one
+/// into the build, and WebSockets panic when nothing says which to use.
+pub fn choose_tls() {
+    // It fails only when a choice was made before.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}

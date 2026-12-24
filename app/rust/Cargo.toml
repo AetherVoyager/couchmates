@@ -19,11 +19,16 @@ sha2.workspace = true
 semver = "1"
 livekit = { version = "0.14.0", features = ["rustls-tls-webpki-roots"], optional = true }
 tokio-tungstenite = {version = "0.30", features=["rustls-tls-webpki-roots"]}
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs","std","tls12"] }
 futures-util = {workspace=true,features=["sink"]}
 base64.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std","clock"] }
 unicode-properties = "0.1"
 unicode-segmentation = "1"
+
+[dev-dependencies]
+# Voice chat brings this second TLS backend into releases. Tests have it too.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring-core = "1.1"

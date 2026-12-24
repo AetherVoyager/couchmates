@@ -171,3 +171,13 @@ async fn resume_retries_transient_failure_and_accepts_restarted_relay() {
     .unwrap();
     assert!(guest.link.is_none());
 }
+
+#[test]
+fn a_crashed_connection_does_not_connect_for_ever() {
+    let (commands, _inbox) = tokio::sync::mpsc::channel(1);
+    let (_, events) = tokio::sync::mpsc::channel(1);
+    let mut room = Room { link: Some(transport::Link { commands, events }), ..Room::default() };
+    room.receive();
+    assert!(!room.connecting());
+    assert_eq!(room.problem(), Some(transport::OFFLINE));
+}

@@ -19,6 +19,7 @@ use eframe::egui::{
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc::error::TryRecvError;
 use transport::{Clock, Event, Link};
 
 const ALPHABET: &str = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -436,7 +437,13 @@ impl Room {
 
     fn receive(&mut self) -> Option<RoomMedia> {
         let mut open = None;
-        while let Some(event) = self.link.as_mut().and_then(|l| l.events.try_recv().ok()) {
+        while let Some(link) = &mut self.link {
+            let event = match link.events.try_recv() {
+                Ok(event) => event,
+                Err(TryRecvError::Empty) => break,
+                // The worker always says why it ends, unless it crashed.
+                Err(TryRecvError::Disconnected) => Event::Failed(transport::OFFLINE),
+            };
             let (mut msg, clock) = match event {
                 Event::Failed(m) => {
                     self.leave();

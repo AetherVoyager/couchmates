@@ -19,7 +19,7 @@ use url::Url;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const CONNECT: Duration = Duration::from_secs(8);
-const OFFLINE: &str = "Couldn't reach the watch party relay.";
+pub(super) const OFFLINE: &str = "Couldn't reach the watch party relay.";
 pub(super) const RELAYS: [(&str, &str); 3] = [
     ("2345678", "wss://na.relay.openwatch.party/v1/ws"),
     ("9ABCDEF", "wss://eu.relay.openwatch.party/v1/ws"),
@@ -404,6 +404,17 @@ mod tests {
         assert_eq!(endpoints(None, Some("K7MQ2X")).unwrap(), [RELAYS[2].1]);
         assert_eq!(endpoints(Some("https://relay.example/site/"), None).unwrap(), ["wss://relay.example/site/v1/ws"]);
         assert!(endpoints(Some("https://secret@relay.example"), None).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_secure_relay_that_fails_says_so() {
+        crate::choose_tls();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("https://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        let mut link = connect(Context::default(), Some(&base), "Host", None, None).unwrap();
+        let event = timeout(Duration::from_secs(5), link.events.recv()).await.unwrap();
+        assert!(matches!(event, Some(Event::Failed(OFFLINE))));
     }
 
     #[tokio::test]

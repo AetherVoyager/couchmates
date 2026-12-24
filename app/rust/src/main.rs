@@ -39,6 +39,7 @@ mod updates;
 
 fn main() -> eframe::Result {
     couchmates_desktop::updater::mark_running();
+    couchmates_desktop::choose_tls();
     let runtime = tokio::runtime::Runtime::new().expect("start desktop workers");
     let _guard = runtime.enter();
     let options = eframe::NativeOptions {
