@@ -40,9 +40,15 @@ fn status(ui: &mut Ui, request: &MediaRequest) {
     cards::chip(ui.painter(), r.min, word, icon, color);
 }
 
+/// Text that moves to the next line as a whole when a row has no room left.
 fn words(ui: &mut Ui, text: impl Into<String>, size: f32, color: Color32) {
-    let text = RichText::new(text).font(fonts::body(size)).color(color);
-    ui.add(Label::new(text.extra_letter_spacing(fonts::tracking(size))));
+    let width = ui.max_rect().width();
+    let text = cards::lines(ui.painter(), &text.into(), fonts::body(size), color, width, 0, 0.);
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < text.size().x {
+        ui.end_row();
+        ui.set_row_height(text.size().y);
+    }
+    ui.add(Label::new(text));
 }
 
 /// A button as wide as `r`, such as over the bottom of a poster. A spinner
